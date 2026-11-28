@@ -1,0 +1,135 @@
+//! Maps the stacks that strace -k records (a binary and a file offset per frame) to source lines, with the line tables of
+//! the binary (DWARF, read with addr2line). Inlined functions come out as frames of their own, innermost first.
+//!
+//! The offsets are file offsets; the line tables use virtual addresses, so the offset is mapped through the binary's
+//! loadable segments first. For the frames that called (all but the innermost) the address before the return address is
+//! looked up, which is inside the call.
+
+use crate::strace::StackEntry;
+use object::{Object, ObjectSegment};
+use std::collections::HashMap;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SourceFrame {
+    pub file: String,
+    pub line: i64,
+}
+
+struct Binary {
+    loader: addr2line::Loader,
+    /// (file offset, size in the file, virtual address) of each loadable segment
+    segments: Vec<(u64, u64, u64)>,
+}
+
+impl Binary {
+    fn open(path: &str) -> Option<Binary> {
+        let data = std::fs::read(path).ok()?;
+        let file = object::File::parse(&*data).ok()?;
+        let segments = file
+            .segments()
+            .filter_map(|s| {
+                let (off, size) = s.file_range();
+                (size > 0).then_some((off, size, s.address()))
+            })
+            .collect();
+        Some(Binary { loader: addr2line::Loader::new(path).ok()?, segments })
+    }
+
+    fn address(&self, offset: u64) -> Option<u64> {
+        self.segments.iter().find(|(off, size, _)| offset >= *off && offset < off + size).map(|(off, _, vaddr)| vaddr + (offset - off))
+    }
+}
+
+/// Source frames for stack entries; binaries are read once
+pub trait Symbolize {
+    fn frames(&mut self, entry: &StackEntry, caller: bool) -> Vec<SourceFrame>;
+
+    /// All source frames of a stack, innermost first
+    fn stack(&mut self, stack: &[StackEntry]) -> Vec<SourceFrame> {
+        stack.iter().enumerate().flat_map(|(i, e)| self.frames(e, i > 0)).collect()
+    }
+}
+
+#[derive(Default)]
+pub struct Symbolizer {
+    binaries: HashMap<String, Option<Binary>>,
+}
+
+impl Symbolize for Symbolizer {
+    fn frames(&mut self, entry: &StackEntry, caller: bool) -> Vec<SourceFrame> {
+        let Some(bin) = self.binaries.entry(entry.binary.clone()).or_insert_with(|| Binary::open(&entry.binary)) else { return vec![] };
+        let Some(addr) = bin.address(entry.offset) else { return vec![] };
+        let probe = if caller { addr.saturating_sub(1) } else { addr };
+        let mut out = vec![];
+        if let Ok(mut frames) = bin.loader.find_frames(probe) {
+            while let Ok(Some(f)) = frames.next() {
+                if let Some(loc) = f.location {
+                    if let (Some(file), Some(line)) = (loc.file, loc.line) {
+                        out.push(SourceFrame { file: crate::util::normalize(file), line: line as i64 });
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Where a source file comes from: the audited tool, a crate from the registry (by name), or the standard library
+#[derive(Debug, PartialEq)]
+pub enum Origin {
+    Own,
+    Crate(String),
+    Std,
+}
+
+pub fn origin(file: &str) -> Origin {
+    if file.starts_with("/rustc/") || file.contains("/lib/rustlib/") {
+        return Origin::Std;
+    }
+    for marker in ["/.cargo/registry/src/", "/.cargo/git/checkouts/"] {
+        if let Some(i) = file.find(marker) {
+            // <index or repository>/<name>-<version or revision>/...
+            let rest = &file[i + marker.len()..];
+            let dir = rest.split('/').nth(1).unwrap_or("");
+            let name = match dir.rsplit_once('-') {
+                Some((n, v)) if v.chars().next().is_some_and(|c| c.is_ascii_digit()) || marker.contains("git") => n,
+                _ => dir,
+            };
+            return Origin::Crate(name.to_string());
+        }
+    }
+    Origin::Own
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origins() {
+        assert_eq!(origin("/rustc/2d81/library/std/src/fs.rs"), Origin::Std);
+        assert_eq!(origin("/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.154/src/de.rs"), Origin::Crate("serde_json".into()));
+        assert_eq!(origin("/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/oxc_ast-0.157.0/src/a.rs"), Origin::Crate("oxc_ast".into()));
+        assert_eq!(origin("/w/pawtrail/src/run.rs"), Origin::Own);
+    }
+
+    /// The test binary itself: the frames of a function of this crate map back to this file
+    #[test]
+    fn maps_offsets_of_this_binary_to_source_lines() {
+        let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        let data = std::fs::read(&exe).unwrap();
+        let file = object::File::parse(&*data).unwrap();
+        // The file offset of a function of this crate, through its symbol and the segments
+        let sym = object::Object::symbols(&file)
+            // pawtrail::symbolize::origin itself, not a closure or shim near it (v0 mangling ends with the path; legacy
+            // mangling puts a hash after it)
+            .find(|s| object::ObjectSymbol::name(s).is_ok_and(|n| n.ends_with("8pawtrail9symbolize6origin") || n.contains("8pawtrail9symbolize6origin17h")))
+            .expect("symbol");
+        let addr = object::ObjectSymbol::address(&sym);
+        let seg = file.segments().find(|s| addr >= s.address() && addr < s.address() + s.size()).unwrap();
+        let offset = seg.file_range().0 + (addr - seg.address());
+        let mut s = Symbolizer::default();
+        let frames = s.frames(&StackEntry { binary: exe, offset: offset + 1 }, false);
+        assert!(frames.iter().any(|f| f.file.ends_with("src/symbolize.rs")), "{frames:?}");
+    }
+}

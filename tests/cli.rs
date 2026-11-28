@@ -1,0 +1,195 @@
+//! The command line and the preparation of a run, without the sandbox (they also run when pawtrail audits itself, where
+//! the sandbox cannot be nested)
+
+mod common;
+
+use common::TempDir;
+use pawtrail::run::{prepare_run, run_paths, sandbox_args, OUT_MARK};
+use pawtrail::util;
+use std::process::Command;
+
+fn good() -> pawtrail::config::Config {
+    pawtrail::config::load_config(&format!("{}/tests/fixtures/good", common::root())).unwrap()
+}
+
+#[test]
+fn prepare_run_clears_the_earlier_run_and_its_temporary_directory() {
+    let out = TempDir::new("pawtrail-out-");
+    std::fs::write(out.path("report.md"), "x").unwrap();
+    let first = prepare_run(run_paths(&out.0), &good()).unwrap();
+    assert!(!std::path::Path::new(&out.path("report.md")).exists(), "the earlier records are removed");
+    assert!(std::path::Path::new(&out.path(OUT_MARK)).is_file(), "the directory is marked as pawtrail's");
+    for d in ["hook", "coverage"] {
+        assert!(std::path::Path::new(&out.path(d)).is_dir());
+    }
+    assert!(util::basename(&first.tmp).starts_with("pawtrail-tmp-") && std::path::Path::new(&first.tmp).is_dir());
+    assert_eq!(std::fs::read_to_string(out.path("tmpdir")).unwrap(), first.tmp);
+    // The next run removes the temporary directory of this one (with rm, which walks deep trees)
+    std::fs::create_dir_all(format!("{}/a/b", first.tmp)).unwrap();
+    std::fs::write(out.path("extra.txt"), "x").unwrap(); // marked: whatever else is in it goes
+    let second = prepare_run(run_paths(&out.0), &good()).unwrap();
+    assert!(!std::path::Path::new(&first.tmp).exists());
+    assert_ne!(second.tmp, first.tmp);
+    std::fs::remove_dir_all(&second.tmp).unwrap();
+}
+
+/// run clears --out: never a directory that is not pawtrail's output, nor the audited one or one around it
+#[test]
+fn prepare_run_refuses_to_clear_a_directory_that_is_not_its_output() {
+    let out = TempDir::new("pawtrail-out-");
+    std::fs::write(out.path("notes.txt"), "keep").unwrap();
+    let e = prepare_run(run_paths(&out.0), &good()).err().expect("refused").to_string();
+    assert!(e.contains(OUT_MARK), "{e}");
+    assert!(std::path::Path::new(&out.path("notes.txt")).is_file());
+    let config = good();
+    for dir in [config.root.clone(), util::dirname(&config.root), "/".to_string()] {
+        assert!(prepare_run(run_paths(&dir), &config).is_err(), "{dir}");
+    }
+    assert!(std::path::Path::new(&format!("{}/pawtrail.json", config.root)).is_file());
+}
+
+/// `--out` without a value is an error, not "" (the current directory, which run would clear)
+#[test]
+fn an_option_without_its_value_is_refused_before_anything_is_removed() {
+    let dir = TempDir::new("pawtrail-cwd-");
+    std::fs::copy(format!("{}/tests/fixtures/good/pawtrail.json", common::root()), dir.path("pawtrail.json")).unwrap();
+    std::fs::write(dir.path("keep.txt"), "x").unwrap();
+    for args in [&["run", ".", "--out"][..], &["run", ".", "--out", ""], &["run", ".", "--report", "--out", "x"]] {
+        let r = Command::new(env!("CARGO_BIN_EXE_pawtrail")).args(args).current_dir(&dir.0).output().unwrap();
+        assert_eq!(r.status.code(), Some(2), "{args:?}");
+        assert!(String::from_utf8_lossy(&r.stderr).contains("needs a directory"), "{args:?}");
+    }
+    assert!(std::path::Path::new(&dir.path("keep.txt")).is_file() && std::path::Path::new(&dir.path("pawtrail.json")).is_file());
+}
+
+/// The path of the earlier run's temporary directory is checked once `..` and links are resolved: only a pawtrail-tmp-*
+/// directly in the OS temporary directory is removed
+#[test]
+fn the_earlier_temporary_directory_must_really_be_one() {
+    let victim = TempDir::new("pawtrail-victim-");
+    std::fs::create_dir(victim.path("pawtrail-tmp-x")).unwrap();
+    let tmp = util::tmp_dir();
+    let sneaky = format!("{tmp}/..{}/pawtrail-tmp-x", victim.0);
+    assert_eq!(pawtrail::run::earlier_tmp(&sneaky), None);
+    let out = TempDir::new("pawtrail-out-");
+    std::fs::write(out.path("tmpdir"), &sneaky).unwrap();
+    let next = prepare_run(run_paths(&out.0), &good()).unwrap();
+    assert!(std::path::Path::new(&victim.path("pawtrail-tmp-x")).is_dir(), "not removed");
+    // A link named like one, to a directory elsewhere
+    let link = format!("{tmp}/pawtrail-tmp-link{}", std::process::id());
+    std::os::unix::fs::symlink(victim.path("pawtrail-tmp-x"), &link).unwrap();
+    assert_eq!(pawtrail::run::earlier_tmp(&link), None);
+    std::fs::remove_file(&link).unwrap();
+    assert_eq!(pawtrail::run::earlier_tmp(&next.tmp), Some(next.tmp.clone()));
+    std::fs::remove_dir_all(&next.tmp).unwrap();
+}
+
+#[test]
+fn sandbox_args_record_stacks_for_tools_without_the_js_hook() {
+    let root = format!("{}/tests/fixtures/good", common::root());
+    let config = pawtrail::config::load_config(&root).unwrap();
+    let p = run_paths("/o");
+    let vars = pawtrail::patterns::Vars::new();
+    let plain = sandbox_args(&config, &p, &vars, "/h/hook.mjs", false).unwrap();
+    let stacks = sandbox_args(&config, &p, &vars, "/h/hook.mjs", true).unwrap();
+    assert!(!plain.contains(&"-k".to_string()) && stacks.contains(&"-k".to_string()));
+    let trace = |a: &[String]| a.iter().find(|x| x.starts_with("trace=")).cloned().unwrap();
+    assert!(!trace(&plain).contains("rt_sigprocmask") && trace(&stacks).contains("rt_sigprocmask"));
+    assert!(plain.iter().any(|a| a == "NODE_OPTIONS") && plain.iter().any(|a| a.contains("--import=\"/h/hook.mjs\"")));
+    // strace traces the sandbox from outside, in another PID namespace; inside, only the hook's logs, the coverage and
+    // the temporary directory are writable, not the records
+    let bwrap = plain.iter().position(|a| a == "bwrap").unwrap();
+    assert!(plain[..bwrap].contains(&"--pidns-translation".to_string()) && plain[..bwrap].contains(&"/o/strace.log".to_string()));
+    assert!(plain[bwrap..].contains(&"--unshare-pid".to_string()));
+    let binds: Vec<&String> = plain.windows(2).filter(|w| w[0] == "--bind").map(|w| &w[1]).collect();
+    assert!(binds.contains(&&"/o/hook".to_string()) && binds.contains(&&"/o/coverage".to_string()));
+    assert!(!binds.iter().any(|b| *b == "/o"), "{binds:?}");
+}
+
+/// `verify` on records made by hand: the reports are written where --report says
+#[test]
+fn verify_writes_the_reports() {
+    let root = format!("{}/tests/fixtures/good", common::root());
+    let out = TempDir::new("pawtrail-records-");
+    std::fs::create_dir(out.path("hook")).unwrap();
+    std::fs::write(out.path("exit-code"), "0").unwrap();
+    std::fs::write(out.path("strace.log"), "1  execve(\"/usr/bin/node\", [\"node\", \"t.mts\"], 0x0 /* 3 vars */) = 0\n").unwrap();
+    let reports = out.path("reports");
+    let r = Command::new(env!("CARGO_BIN_EXE_pawtrail")).args(["verify", &root, "--out", &out.0, "--report", &reports]).output().unwrap();
+    let text = String::from_utf8_lossy(&r.stdout).into_owned() + &String::from_utf8_lossy(&r.stderr);
+    assert_eq!(r.status.code(), Some(0), "{text}");
+    for f in ["report.md", "report.json", "report.html", "comment.md"] {
+        assert!(std::path::Path::new(&format!("{reports}/{f}")).is_file(), "{f}");
+    }
+    assert!(text.contains("失敗はありません"), "{text}");
+}
+
+/// A coverage minimum with coverage files that measured none of the sources (broken, or about other scripts) fails; with
+/// a measurement of a source it is checked as usual
+#[test]
+fn coverage_files_that_measure_no_source_are_missing_coverage() {
+    let project = TempDir::new("pawtrail-cov-");
+    std::fs::create_dir(project.path("src")).unwrap();
+    let src = "export function f(a: number) {\n  return a + 1;\n}\n";
+    std::fs::write(project.path("src/a.mts"), src).unwrap();
+    std::fs::write(
+        project.path("pawtrail.json"),
+        r#"{ "sources": ["src"], "tests": ["test"], "command": ["true"], "coverage": { "functions": 100, "branches": 100 } }"#,
+    )
+    .unwrap();
+    let measured = format!(
+        r#"{{"result":[{{"scriptId":"1","url":"file://{}","functions":[{{"functionName":"","ranges":[{{"startOffset":0,"endOffset":{},"count":1}}],"isBlockCoverage":true}},{{"functionName":"f","ranges":[{{"startOffset":0,"endOffset":{},"count":1}}],"isBlockCoverage":true}}]}}]}}"#,
+        project.path("src/a.mts"),
+        src.len(),
+        src.len() - 1
+    );
+    for (files, missing) in [
+        (vec![r#"{"result":[]}"#.to_string()], true),
+        (vec!["{ broken".to_string()], true),
+        (vec![r#"{"result":[{"scriptId":"1","url":"file:///elsewhere/x.mjs","functions":[]}]}"#.to_string()], true),
+        (vec!["{ broken".to_string(), measured.clone()], false),
+    ] {
+        let out = TempDir::new("pawtrail-records-");
+        std::fs::create_dir(out.path("coverage")).unwrap();
+        for (i, f) in files.iter().enumerate() {
+            std::fs::write(out.path(&format!("coverage/coverage-{i}.json")), f).unwrap();
+        }
+        std::fs::write(out.path("exit-code"), "0").unwrap();
+        std::fs::write(out.path("strace.log"), "1  execve(\"/usr/bin/true\", [\"true\"], 0x0 /* 3 vars */) = 0\n").unwrap();
+        let r = Command::new(env!("CARGO_BIN_EXE_pawtrail")).args(["verify", &project.0, "--out", &out.0]).output().unwrap();
+        let text = String::from_utf8_lossy(&r.stdout).into_owned();
+        assert_eq!(text.contains("カバレッジを測れなかった"), missing, "{files:?}: {text}");
+        assert_eq!(r.status.code(), Some(if missing { 1 } else { 0 }), "{files:?}: {text}");
+    }
+}
+
+/// No records, no pass: verify without the strace log or the exit code fails
+#[test]
+fn verify_fails_without_the_records() {
+    let root = format!("{}/tests/fixtures/good", common::root());
+    for (exit, strace) in
+        [(None, None), (Some("0"), None), (None, Some("1  execve(\"/usr/bin/node\", [\"node\"], 0x0 /* 3 vars */) = 0\n")), (Some("0"), Some(""))]
+    {
+        let out = TempDir::new("pawtrail-records-");
+        if let Some(c) = exit {
+            std::fs::write(out.path("exit-code"), c).unwrap();
+        }
+        if let Some(s) = strace {
+            std::fs::write(out.path("strace.log"), s).unwrap();
+        }
+        let r = Command::new(env!("CARGO_BIN_EXE_pawtrail")).args(["verify", &root, "--out", &out.0]).output().unwrap();
+        let text = String::from_utf8_lossy(&r.stdout).into_owned();
+        assert_eq!(r.status.code(), Some(1), "{exit:?} {strace:?}: {text}");
+        assert!(text.contains("実行の記録が無い"), "{text}");
+    }
+}
+
+#[test]
+fn lint_json_lists_sinks_and_annotations() {
+    let root = format!("{}/tests/fixtures/bad", common::root());
+    let r = Command::new(env!("CARGO_BIN_EXE_pawtrail")).args(["lint", &root, "--json"]).output().unwrap();
+    assert_eq!(r.status.code(), Some(1), "the bad fixture has an unannotated sink");
+    let v: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+    assert_eq!(v["sinks"].as_array().unwrap().len(), 2);
+    assert_eq!(v["issues"][0]["line"], 12);
+}

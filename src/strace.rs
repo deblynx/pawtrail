@@ -1,0 +1,550 @@
+//! Parsing `strace -f -y` output into external operations, attributed to processes (thread ids are mapped to their thread
+//! group through clone(CLONE_THREAD)).
+
+use regex::Regex;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+pub const STRACE_SYSCALLS: [&str; 29] = [
+    "open",
+    "openat",
+    "openat2",
+    "creat",
+    "mkdir",
+    "mkdirat",
+    "unlink",
+    "unlinkat",
+    "rmdir",
+    "rename",
+    "renameat",
+    "renameat2",
+    "link",
+    "linkat",
+    "symlink",
+    "symlinkat",
+    "truncate",
+    "chmod",
+    "fchmodat",
+    "chdir",
+    "fchdir",
+    "connect",
+    "sendto",
+    "execve",
+    "execveat",
+    "clone",
+    "clone3",
+    "fork",
+    "vfork",
+];
+
+#[derive(Clone, Debug)]
+pub struct SysEvent {
+    pub pid: i64,
+    /// fs.write, net or exec
+    pub kind: &'static str,
+    pub syscall: String,
+    /// Absolute path, `ip:port`, `[ipv6]:port` or `unix:/path`
+    pub target: String,
+    pub ok: bool,
+    pub errno: Option<String>,
+    /// The stack at the syscall (strace -k): binaries and file offsets, innermost first
+    pub stack: Vec<StackEntry>,
+    /// The arguments as strace printed them (cut at 300 characters)
+    pub args: String,
+    /// The unwinder gave up before the end of the stack (strace prints `unexpected_backtracing_error`): the callers that
+    /// would say where the operation came from may be missing
+    pub stack_cut: bool,
+}
+
+/// One frame of a stack from strace -k: the binary and the offset in that file
+#[derive(Clone, Debug, PartialEq)]
+pub struct StackEntry {
+    pub binary: String,
+    pub offset: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Proc {
+    pub parent: Option<i64>,
+    pub exe: Option<String>,
+    pub argv: Option<Vec<String>>,
+    pub cwd: Option<String>,
+    /// Where the process was started (strace -k): the stack of the clone in the parent, and the last stack of that thread
+    /// before it (posix_spawn's clone has no usable stack; its rt_sigprocmask just before has)
+    pub spawn_stacks: Vec<Vec<StackEntry>>,
+    /// The sandbox itself (bwrap, traced from outside), until it starts the audited command: its operations are not the
+    /// tool's
+    pub sandbox: bool,
+}
+
+#[derive(Default)]
+pub struct StraceResult {
+    pub events: Vec<SysEvent>,
+    pub procs: HashMap<i64, Proc>,
+    /// The process ids inside the sandbox's PID namespace (what the JS hook records) -> strace's (strace
+    /// --pidns-translation prints both for the processes a clone creates). Ids are not reused within one run in practice:
+    /// a new namespace counts up from 1
+    pub ns_pids: HashMap<i64, i64>,
+    /// Whether the audited command started (its execve succeeded)
+    pub started: bool,
+}
+
+/// Decodes a C string literal as printed by strace (octal and hex escapes are raw bytes)
+pub fn cstring(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut bytes: Vec<u8> = vec![];
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c != '\\' {
+            let mut buf = [0u8; 4];
+            bytes.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let Some(&n) = chars.get(i) else { break };
+        if n == 'x' {
+            let h: String = chars[i + 1..(i + 3).min(chars.len())].iter().collect();
+            bytes.push(u8::from_str_radix(&h, 16).unwrap_or(0));
+            i += 3;
+        } else if ('0'..='7').contains(&n) {
+            let mut j = i;
+            while j < i + 3 && j < chars.len() && ('0'..='7').contains(&chars[j]) {
+                j += 1;
+            }
+            let o: String = chars[i..j].iter().collect();
+            bytes.push(u32::from_str_radix(&o, 8).unwrap_or(0) as u8);
+            i = j;
+        } else {
+            bytes.push(match n {
+                'n' => 10,
+                't' => 9,
+                'r' => 13,
+                'v' => 11,
+                'f' => 12,
+                '"' => 34,
+                '\\' => 92,
+                c => c as u32 as u8,
+            });
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Splits the argument list at top-level commas (outside strings, braces and brackets)
+fn split_args(s: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut cur = String::new();
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        if in_str {
+            cur.push(c);
+            if c == '\\' {
+                if let Some(n) = it.next() {
+                    cur.push(n);
+                }
+            } else if c == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_str = true,
+            '{' | '[' | '(' => depth += 1,
+            '}' | ']' | ')' => depth -= 1,
+            _ => {}
+        }
+        if c == ',' && depth == 0 {
+            out.push(cur.trim().to_string());
+            cur.clear();
+        } else {
+            cur.push(c);
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur.trim().to_string());
+    }
+    out
+}
+
+macro_rules! re {
+    ($s:expr) => {{
+        static RE: OnceLock<Regex> = OnceLock::new();
+        RE.get_or_init(|| Regex::new($s).unwrap())
+    }};
+}
+
+/// The inside of a C string literal (`"..."`, or `"..."...` when strace cut it), as /^"((?:[^"\\]|\\.)*)"(\.\.\.)?$/
+fn quoted(arg: &str) -> Option<&str> {
+    let valid = |inner: &str| {
+        let mut it = inner.chars();
+        while let Some(c) = it.next() {
+            match c {
+                '\\' => {
+                    it.next()?;
+                }
+                '"' => return None,
+                _ => {}
+            }
+        }
+        Some(())
+    };
+    let body = arg.strip_prefix('"')?;
+    [body.strip_suffix("\"..."), body.strip_suffix('"')].into_iter().flatten().find(|inner| valid(inner).is_some())
+}
+
+fn str_arg(arg: Option<&String>) -> Option<String> {
+    quoted(arg?).map(cstring)
+}
+
+/// `name(args) = ret after`, as /^(\w+)\((.*)\)\s+=\s+(-?\d+|\?)(.*)$/s: the last `)` that is followed by ` = <number>`
+fn split_call(rest: &str) -> Option<(&str, &str, &str, &str)> {
+    let open = rest.find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
+    if open == 0 || rest.as_bytes()[open] != b'(' {
+        return None;
+    }
+    let b = rest.as_bytes();
+    for (close, _) in rest.rmatch_indices(')') {
+        if close < open + 1 {
+            break;
+        }
+        let mut i = close + 1;
+        let ws = |i: &mut usize| {
+            let s = *i;
+            while *i < b.len() && (b[*i] as char).is_ascii_whitespace() {
+                *i += 1;
+            }
+            *i > s
+        };
+        if !ws(&mut i) || b.get(i) != Some(&b'=') {
+            continue;
+        }
+        i += 1;
+        if !ws(&mut i) {
+            continue;
+        }
+        let r = i;
+        if b.get(i) == Some(&b'?') {
+            i += 1;
+        } else {
+            if b.get(i) == Some(&b'-') {
+                i += 1;
+            }
+            let d = i;
+            while i < b.len() && b[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i == d {
+                continue;
+            }
+        }
+        return Some((&rest[..open], &rest[open + 1..close], &rest[r..i], &rest[i..]));
+    }
+    None
+}
+
+/// The directory an `*at` dirfd argument refers to (`AT_FDCWD</cwd>`, `5</dir>`), as decoded by -y
+fn dirfd(arg: Option<&String>) -> Option<String> {
+    let m = re!(r"<(.*)>$").captures(arg?)?;
+    Some(cstring(&m[1]))
+}
+
+/// Drops empty and `.` segments only: `..` stays, because the kernel resolves it after following links (verify does it)
+fn normalize(p: &str) -> String {
+    let parts: Vec<&str> = p.split('/').filter(|s| !s.is_empty() && *s != ".").collect();
+    format!("/{}", parts.join("/"))
+}
+
+fn join(dir: Option<&str>, p: &str) -> String {
+    if p.starts_with('/') {
+        normalize(p)
+    } else {
+        normalize(&format!("{}/{p}", dir.unwrap_or(".")))
+    }
+}
+
+fn sockaddr(arg: Option<&String>) -> Option<String> {
+    let arg = arg?;
+    if let Some(m) = re!(r#"sa_family=AF_UNIX, sun_path=@?"((?:[^"\\]|\\.)*)""#).captures(arg) {
+        return Some(format!("unix:{}", cstring(&m[1])));
+    }
+    if let Some(m) = re!(r#"sa_family=AF_INET, sin_port=htons\((\d+)\), sin_addr=inet_addr\("([^"]+)"\)"#).captures(arg) {
+        return Some(format!("{}:{}", &m[2], &m[1]));
+    }
+    if let Some(m) = re!(r#"sa_family=AF_INET6, sin6_port=htons\((\d+)\).*inet_pton\(AF_INET6, "([^"]+)""#).captures(arg) {
+        return Some(format!("[{}]:{}", &m[2], &m[1]));
+    }
+    None
+}
+
+/// ` > /path/to/binary(symbol+0x12) [0x3456]` (the part after ` > `)
+fn parse_frame(s: &str) -> Option<StackEntry> {
+    let (head, off) = s.rsplit_once(" [0x")?;
+    let offset = u64::from_str_radix(off.strip_suffix(']')?, 16).ok()?;
+    let slash = head.rfind('/')?;
+    let end = head[slash..].find('(').map_or(head.len(), |i| slash + i);
+    Some(StackEntry { binary: head[..end].to_string(), offset })
+}
+
+pub fn parse_strace(text: &str, initial_cwd: &str) -> StraceResult {
+    let mut events = vec![];
+    let mut procs: HashMap<i64, Proc> = HashMap::new();
+    let mut tgid: HashMap<i64, i64> = HashMap::new();
+    let mut pending: HashMap<i64, String> = HashMap::new();
+    let mut root: Option<i64> = None;
+    let mut ns_pids: HashMap<i64, i64> = HashMap::new();
+    let mut started = false;
+    let new_proc = || Proc { cwd: Some(initial_cwd.to_string()), ..Default::default() };
+
+    // The stack lines that follow a syscall line belong to it: the event it made, the process it started, its thread
+    let mut stack: Vec<StackEntry> = vec![];
+    let mut stack_cut = false;
+    let mut line_tid: Option<i64> = None;
+    let mut line_event = 0;
+    let mut line_child: Option<i64> = None;
+    let mut thread_stack: HashMap<i64, Vec<StackEntry>> = HashMap::new();
+    let lines: Vec<&str> = text.split('\n').collect();
+    for (n, raw) in lines.iter().enumerate() {
+        if let Some(f) = raw.strip_prefix(" > ") {
+            stack.extend(parse_frame(f));
+            stack_cut |= f.starts_with("unexpected_backtracing_error");
+            if n + 1 < lines.len() {
+                continue;
+            }
+        }
+        if let (Some(tid), false) = (line_tid, stack.is_empty()) {
+            if events.len() > line_event {
+                let e: &mut SysEvent = &mut events[line_event];
+                e.stack = stack.clone();
+                e.stack_cut = stack_cut;
+            }
+            if let Some(c) = line_child {
+                procs.get_mut(&c).unwrap().spawn_stacks.insert(0, stack.clone());
+            }
+            thread_stack.insert(tid, std::mem::take(&mut stack));
+        }
+        stack.clear();
+        stack_cut = false;
+        line_tid = None;
+        let Some(m) = re!(r"^(\d+)\s+(.*)$").captures(raw) else { continue };
+        let tid: i64 = m[1].parse().unwrap_or(0);
+        line_tid = Some(tid);
+        line_event = events.len();
+        line_child = None;
+        let mut rest = m[2].to_string();
+        if root.is_none() {
+            root = Some(tid);
+            procs.entry(tid).or_insert_with(new_proc);
+        }
+        if rest.starts_with("<... ") {
+            let r = re!(r"^<\.\.\. \w+ resumed>\s?(.*)$").captures(&rest).map(|r| r[1].to_string());
+            let head = pending.remove(&tid);
+            let (Some(r), Some(head)) = (r, head) else { continue };
+            rest = head + &r;
+        } else if let Some(h) = rest.strip_suffix("<unfinished ...>") {
+            pending.insert(tid, h.trim_end().to_string());
+            continue;
+        }
+        let Some((name, arg_text, ret_text, after)) = split_call(&rest) else { continue };
+        let (name, arg_text, after) = (name.to_string(), arg_text.to_string(), after.to_string());
+        let ret: i64 = if ret_text == "?" { 0 } else { ret_text.parse().unwrap_or(0) };
+        let err = if ret >= 0 { None } else { re!(r"^\s*(\w+)").captures(&after).map(|c| c[1].to_string()) };
+        // A non-blocking connect returns EINPROGRESS: the connection is being made
+        let ok = ret >= 0 || err.as_deref() == Some("EINPROGRESS");
+        let errno = if ok { None } else { err };
+        let pid = *tgid.get(&tid).unwrap_or(&tid);
+        procs.entry(pid).or_insert_with(new_proc);
+        // Most lines open files for reading: nothing to do (the same as the check of the flags below, only sooner)
+        if matches!(name.as_str(), "open" | "openat" | "openat2") && !re!("O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND").is_match(&arg_text) {
+            continue;
+        }
+        let args = split_args(&arg_text);
+        let p = procs[&pid].clone();
+        let mut add = |kind: &'static str, target: String| {
+            if p.sandbox {
+                return;
+            }
+            // Masked before it is cut: a cut string could no longer be read whole
+            let masked = crate::util::redact_strace(&arg_text);
+            let args: String = if masked.chars().count() > 300 { masked.chars().take(300).collect::<String>() + "…" } else { masked };
+            events.push(SysEvent { pid, kind, syscall: name.clone(), target, ok, errno: errno.clone(), stack: vec![], args, stack_cut: false });
+        };
+        let arg = |i: usize| args.get(i);
+        match name.as_str() {
+            "clone" | "clone3" | "fork" | "vfork" => {
+                if ok && ret != 0 {
+                    // In another PID namespace: `= 2 /* 305 in strace's PID NS */`; the lines use strace's ids
+                    let child = match re!(r"^\s*/\* (\d+) in strace's PID NS \*/").captures(&after) {
+                        Some(c) => {
+                            let host: i64 = c[1].parse().unwrap_or(ret);
+                            ns_pids.insert(ret, host);
+                            host
+                        }
+                        None => ret,
+                    };
+                    if arg_text.contains("CLONE_THREAD") {
+                        tgid.insert(child, pid);
+                    } else {
+                        let c = procs.entry(child).or_insert_with(new_proc);
+                        c.parent = Some(pid);
+                        c.sandbox = p.sandbox;
+                        c.cwd = p.cwd.clone();
+                        c.exe = p.exe.clone();
+                        c.argv = p.argv.clone();
+                        c.spawn_stacks.extend(thread_stack.get(&tid).cloned());
+                        line_child = Some(child);
+                    }
+                }
+            }
+            "execve" | "execveat" => {
+                let is_execve = name == "execve";
+                let Some(file) = str_arg(arg(if is_execve { 0 } else { 1 })) else { continue };
+                let dir = if is_execve { p.cwd.clone() } else { dirfd(arg(0)) };
+                let target = join(dir.as_deref(), &file);
+                // The audited command: the first process, or the sandbox's process that starts it (and that process's later
+                // execs, like rustup's cargo that execs the toolchain's)
+                let parent_sandbox = p.parent.and_then(|q| procs.get(&q)).is_some_and(|q| q.sandbox);
+                let is_root = (Some(pid) == root && p.parent.is_none()) || parent_sandbox;
+                if ok {
+                    let av = arg(if is_execve { 1 } else { 2 }).cloned().unwrap_or_default();
+                    let argv =
+                        re!(r"(?s)^\[(.*)\]$").captures(&av).map(|c| split_args(&c[1]).iter().map(|a| str_arg(Some(a)).unwrap_or_else(|| a.clone())).collect());
+                    let e = procs.get_mut(&pid).unwrap();
+                    e.exe = Some(target.clone());
+                    // Secrets on the command line (`--password VALUE`) stay out of the process's description
+                    e.argv = argv.map(|a: Vec<String>| crate::util::redact_argv(&a));
+                    // The first process is the sandbox (bwrap) when strace traces it from outside; its process that execs
+                    // something else starts the audited command
+                    if Some(pid) == root && p.parent.is_none() && !p.sandbox && file.rsplit('/').next() == Some("bwrap") {
+                        e.sandbox = true;
+                    } else if is_root || p.sandbox {
+                        e.sandbox = false;
+                        started = true;
+                    }
+                }
+                // The audited command itself is not an operation of the tool
+                if !is_root {
+                    add("exec", target);
+                }
+            }
+            "chdir" => {
+                if let (true, Some(d)) = (ok, str_arg(arg(0))) {
+                    procs.get_mut(&pid).unwrap().cwd = Some(join(p.cwd.as_deref(), &d));
+                }
+            }
+            "fchdir" => {
+                if let (true, Some(d)) = (ok, dirfd(arg(0))) {
+                    procs.get_mut(&pid).unwrap().cwd = Some(d);
+                }
+            }
+            "open" | "creat" | "openat" | "openat2" => {
+                let at = name.starts_with("openat");
+                let Some(file) = str_arg(arg(if at { 1 } else { 0 })) else { continue };
+                let flags = arg(if at { 2 } else { 1 }).cloned().unwrap_or_default();
+                if name != "creat" && !re!("O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND").is_match(&flags) {
+                    continue;
+                }
+                let fd_path = if ok { re!(r"^<(.*)>").captures(after.trim()).map(|c| cstring(&c[1])) } else { None };
+                let dir = if at { dirfd(arg(0)) } else { p.cwd.clone() };
+                add("fs.write", fd_path.unwrap_or_else(|| join(dir.as_deref(), &file)));
+            }
+            "mkdir" | "unlink" | "rmdir" | "truncate" | "chmod" => {
+                if let Some(file) = str_arg(arg(0)) {
+                    add("fs.write", join(p.cwd.as_deref(), &file));
+                }
+            }
+            "mkdirat" | "unlinkat" | "fchmodat" => {
+                if let Some(file) = str_arg(arg(1)) {
+                    add("fs.write", join(dirfd(arg(0)).as_deref(), &file));
+                }
+            }
+            "rename" | "link" | "symlink" => {
+                if let Some(b) = str_arg(arg(1)) {
+                    add("fs.write", join(p.cwd.as_deref(), &b));
+                }
+            }
+            "renameat" | "renameat2" | "linkat" => {
+                if let Some(b) = str_arg(arg(3)) {
+                    add("fs.write", join(dirfd(arg(2)).as_deref(), &b));
+                }
+            }
+            "symlinkat" => {
+                if let Some(b) = str_arg(arg(2)) {
+                    add("fs.write", join(dirfd(arg(1)).as_deref(), &b));
+                }
+            }
+            "connect" => {
+                if let Some(t) = sockaddr(arg(1)) {
+                    add("net", t);
+                }
+            }
+            "sendto" => {
+                if let Some(t) = sockaddr(arg(4)) {
+                    add("net", t);
+                }
+            }
+            _ => {}
+        }
+    }
+    StraceResult { events, procs, ns_pids, started }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_calls_like_the_regex() {
+        let re = Regex::new(r"(?s)^(\w+)\((.*)\)\s+=\s+(-?\d+|\?)(.*)$").unwrap();
+        for line in [
+            r#"openat(AT_FDCWD</w>, "a) = 1", O_RDONLY) = 3</w/a) = 1>"#,
+            r#"connect(5, {sa_family=AF_INET}, 16) = -1 EINPROGRESS (Operation now in progress)"#,
+            r#"exit_group(0) = ?"#,
+            r#"read(3, "x", 1) =  12 y"#,
+            r#"foo(1) = x"#,
+            r#"foo(1)"#,
+            r#"(1) = 2"#,
+        ] {
+            let want = re.captures(line).map(|c| (c[1].to_string(), c[2].to_string(), c[3].to_string(), c[4].to_string()));
+            let got = split_call(line).map(|(a, b, c, d)| (a.to_string(), b.to_string(), c.to_string(), d.to_string()));
+            assert_eq!(got, want, "{line}");
+        }
+        let re = Regex::new(r#"^"((?:[^"\\]|\\.)*)"(\.\.\.)?$"#).unwrap();
+        for arg in [r#""abc""#, r#""a\"b""#, r#""abc"..."#, r#""a"b""#, r#"""#, r#""""#, r#""..."""#, r#""x\""#, "5", r#""a"...x"#] {
+            assert_eq!(quoted(arg), re.captures(arg).map(|c| c.get(1).unwrap().as_str()), "{arg}");
+        }
+    }
+
+    #[test]
+    fn decodes_escapes() {
+        assert_eq!(cstring(r"\346\227\245"), "日");
+        assert_eq!(cstring(r"a\x41\n"), "aA\n");
+    }
+
+    #[test]
+    fn parses_operations() {
+        let log = [
+            r#"100 execve("/usr/bin/node", ["node", "x.js"], 0x0 /* 3 vars */) = 0"#,
+            r#"100 clone(child_stack=NULL, flags=CLONE_VM|CLONE_THREAD) = 101"#,
+            r#"101 openat(AT_FDCWD</w>, "out.txt", O_WRONLY|O_CREAT|O_TRUNC, 0666) = 3</w/out.txt>"#,
+            r#"100 connect(5<socket:[1]>, {sa_family=AF_INET, sin_port=htons(80), sin_addr=inet_addr("10.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)"#,
+            r#"100 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>"#,
+            r#"100 <... clone resumed>) = 102"#,
+            r#"102 execve("/bin/sh", ["sh", "-c", "x"], 0x0 /* 3 vars */) = 0"#,
+            r#"102 mkdir("d", 0777) = -1 EROFS (Read-only file system)"#,
+        ]
+        .join("\n");
+        let r = parse_strace(&log, "/w");
+        let ev: Vec<(i64, &str, &str, bool)> = r.events.iter().map(|e| (e.pid, e.kind, e.target.as_str(), e.ok)).collect();
+        assert_eq!(
+            ev,
+            vec![(100, "fs.write", "/w/out.txt", true), (100, "net", "10.0.0.1:80", true), (102, "exec", "/bin/sh", true), (102, "fs.write", "/w/d", false)]
+        );
+        assert_eq!(r.procs[&102].parent, Some(100));
+        assert_eq!(r.procs[&102].argv.as_ref().unwrap()[2], "x");
+    }
+}

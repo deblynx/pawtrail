@@ -1,0 +1,24 @@
+# Contributing
+
+## Setup
+
+You need Linux, Rust (the version is pinned in `rust-toolchain.toml`; rustup installs it), Node.js 22 or later for the tests whose fixtures are Node.js tools, and bubblewrap and strace for the tests that run the sandbox (see "Requirements" in the README).
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+PAWTRAIL_REQUIRE_SANDBOX=1 cargo test --release --locked
+cargo build --release --locked
+./target/release/pawtrail lint .
+./target/release/pawtrail run .   # pawtrail audits itself
+```
+
+Without bubblewrap or strace, the tests that run the sandbox skip themselves, saying so. `PAWTRAIL_REQUIRE_SANDBOX=1` turns the skip into a failure; CI sets it.
+
+## Making a change
+
+- Code, comments, messages and tests are in English. The documentation is in English with a Japanese version (`README.ja.md`, `docs/ja/`): change both in the same pull request. The reports pawtrail writes are in Japanese for now.
+- A change to behavior needs a test.
+- A new external operation in pawtrail's own code needs a `pawtrail` annotation with a reason: CI runs `pawtrail lint .` and the self-audit (`pawtrail run .`), and fails without one.
+- `tests/golden/` holds the results of the TypeScript implementation that pawtrail was ported from (`tests/corpus/README.md`). If a change to the lint or the classification is intended, rewrite them with `PAWTRAIL_UPDATE_GOLDEN=1 cargo test --release --test golden` and explain the difference in the pull request.
+- Describe what changed in `CHANGELOG.md` under `[Unreleased]`.
