@@ -37,3 +37,6 @@ syn = { version = "2", features = ["full", "visit", "extra-traits"] }
 [profile.release]
 # Line tables, so that pawtrail can map the stacks of its own processes to its source when it audits itself
 debug = "line-tables-only"
+
+[dev-dependencies]
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }

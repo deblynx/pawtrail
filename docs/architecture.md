@@ -112,8 +112,12 @@ The records written inside the sandbox (`hook/`, `coverage/`) can be changed by 
 
 Every external operation in pawtrail's own code needs a `pawtrail` annotation: CI runs `pawtrail lint .` and the self-audit (`pawtrail run .`).
 
+## Tests
+
+Besides the unit and end-to-end tests (the README's "Implementation and tests"): property-based tests in `tests/properties.rs`, which compare the helpers that imitate Node.js with Node.js itself and check the invariants of `verify` on random runs, and fuzz targets in `fuzz/` for every input the code under audit or its author can shape. They found bugs the other tests had not: `**` in the middle of a pattern needed a directory, `dirname` differed from Node's on doubled slashes, findings with different details were merged, and UDP was not recorded.
+
 ## Coverage of pawtrail itself
 
-- **Rust**: the `coverage` job in CI measures the Rust code with cargo-llvm-cov while the tests run (the sandbox tests included), puts the summary in the job summary, and fails under its floors (lines 93%, functions 91%; they were 94.5% and 93.3% when the floors were set). Locally: `cargo llvm-cov --release` (needs `cargo install cargo-llvm-cov` and `rustup component add llvm-tools-preview`).
-- **Rust branches**: the `branch-coverage` job measures them on nightly Rust (`cargo +nightly llvm-cov --branch`), for information only (79.4% when it was added). It counts the conditions of `if`, `while`, `&&` and `||`, not `match` arms; its lines and regions are counted differently from the stable job's.
+- **Rust**: the `coverage` job in CI measures the Rust code with cargo-llvm-cov while the tests run (the sandbox tests included), puts the summary in the job summary, and fails under its floors (lines 95%, functions 93%; they were 96.0% and 94.2% when the floors were set). Locally: `cargo llvm-cov --release` (needs `cargo install cargo-llvm-cov` and `rustup component add llvm-tools-preview`).
+- **Rust branches**: the `branch-coverage` job measures them on nightly Rust (`cargo +nightly llvm-cov --branch`), for information only (85.4% when last measured, no file under 76%). It counts the conditions of `if`, `while`, `&&` and `||`, not `match` arms; its lines and regions are counted differently from the stable job's.
 - **The self-audit's coverage** (in its report and pull request comment) is the V8 coverage of the JavaScript in `assets/` only: pawtrail does not measure Rust coverage of the tools it audits yet. `assets/report/report.js` runs in a browser, never in the tests, so that number stays low; it is not the coverage of pawtrail.

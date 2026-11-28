@@ -52,10 +52,15 @@ fn path_regex(p: &str) -> String {
     while i < chars.len() {
         let c = chars[i];
         if c == '*' && chars.get(i + 1) == Some(&'*') {
-            // "/**" at the end also matches the directory itself
-            if re.ends_with('/') && i + 2 == chars.len() {
+            // "**" as a whole segment is any number of segments, none included: "dir/**" matches dir itself, "a/**/b"
+            // matches a/b, "**/b" matches b
+            let next = chars.get(i + 2);
+            if re.ends_with('/') && (next.is_none() || next == Some(&'/')) {
                 re.pop();
                 re.push_str("(?:/.*)?");
+            } else if re.is_empty() && next == Some(&'/') {
+                re.push_str("(?:.*/)?");
+                i += 1; // the slash after "**" is in the group
             } else {
                 re.push_str(".*");
             }
@@ -77,27 +82,43 @@ fn loose_regex(p: &str) -> String {
     format!("^{}$", parts.join(".*"))
 }
 
-/// Compiled regexes, by source (the same few patterns are matched against many targets)
-fn compiled(src: String) -> Regex {
+/// Compiled regexes, by source (the same few patterns are matched against many targets). A run has a few dozen patterns;
+/// the cache is cleared past a bound all the same, so that no input can make it grow without end
+fn compiled(src: String) -> Result<Regex, String> {
+    const MAX: usize = 4096;
     static CACHE: OnceLock<Mutex<HashMap<String, Regex>>> = OnceLock::new();
-    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
-    cache.entry(src.clone()).or_insert_with(|| Regex::new(&src).expect("pattern regex")).clone()
+    // (a lock poisoned by a panic elsewhere still holds valid regexes)
+    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(r) = cache.get(&src) {
+        return Ok(r.clone());
+    }
+    // Every pattern translates to a valid regex; a very long one can still be too big to compile
+    let r = Regex::new(&src).map_err(|e| match e {
+        regex::Error::CompiledTooBig(_) => "too long".to_string(),
+        e => e.to_string(),
+    })?;
+    if cache.len() >= MAX {
+        cache.clear();
+    }
+    cache.insert(src, r.clone());
+    Ok(r)
 }
 
 pub fn matches(kind: &str, pattern: &str, target: &str, vars: &Vars) -> Result<bool, String> {
     let p = expand(pattern.trim(), vars)?;
+    let compiled = |src: String| compiled(src).map_err(|e| format!("pattern \"{}\": {e}", pattern.chars().take(80).collect::<String>()));
     if kind == "net" {
         return Ok(if let Some(rest) = p.strip_prefix("unix:") {
-            target.starts_with("unix:") && compiled(path_regex(rest)).is_match(&target[5..])
+            target.starts_with("unix:") && compiled(path_regex(rest))?.is_match(&target[5..])
         } else {
-            compiled(loose_regex(&p)).is_match(target)
+            compiled(loose_regex(&p))?.is_match(target)
         });
     }
     if kind == "exec" && !p.contains('/') {
         let base = &target[target.rfind('/').map_or(0, |i| i + 1)..];
-        return Ok(compiled(loose_regex(&p)).is_match(base));
+        return Ok(compiled(loose_regex(&p))?.is_match(base));
     }
-    Ok(compiled(path_regex(&p)).is_match(target))
+    Ok(compiled(path_regex(&p))?.is_match(target))
 }
 
 pub fn matches_any(kind: &str, patterns: Option<&Vec<String>>, target: &str, vars: &Vars) -> Result<bool, String> {
@@ -123,9 +144,19 @@ mod tests {
         assert!(matches("fs.write", "{tmp}/**", "/t/a/b", &v()).unwrap());
         assert!(!matches("fs.write", "{tmp}/*", "/t/a/b", &v()).unwrap());
         assert!(matches("fs.write", "/a/?.txt", "/a/b.txt", &v()).unwrap());
+        // "**" as a segment in the middle or at the start: any number of segments, none included
+        assert!(matches("fs.write", "{tmp}/**/out.txt", "/t/out.txt", &v()).unwrap());
+        assert!(matches("fs.write", "{tmp}/**/out.txt", "/t/a/b/out.txt", &v()).unwrap());
+        assert!(!matches("fs.write", "{tmp}/**/out.txt", "/t/a/xout.txt", &v()).unwrap());
+        assert!(matches("exec", "**/bin/tool", "bin/tool", &v()).unwrap());
+        assert!(matches("exec", "**/bin/tool", "usr/local/bin/tool", &v()).unwrap());
         assert!(matches("exec", "node", "/usr/bin/node", &v()).unwrap());
         assert!(matches("net", "127.0.0.1:*", "127.0.0.1:80", &v()).unwrap());
         assert!(matches("net", "unix:/run/*.sock", "unix:/run/a.sock", &v()).unwrap());
         assert!(expand("{nope}", &v()).is_err());
+        // A pattern too long to compile is an error, not a failure of pawtrail, and the next pattern still works
+        let e = matches("fs.write", &format!("/{}", "?".repeat(30000)), "/a", &v()).unwrap_err();
+        assert!(e.contains("too long"), "{e}");
+        assert!(matches("fs.write", "/a", "/a", &v()).unwrap());
     }
 }

@@ -136,7 +136,17 @@ mod tests {
         let seg = file.segments().find(|s| addr >= s.address() && addr < s.address() + s.size()).unwrap();
         let offset = seg.file_range().0 + (addr - seg.address());
         let mut s = Symbolizer::default();
-        let frames = s.frames(&StackEntry { binary: exe, offset: offset + 1 }, false);
+        let frames = s.frames(&StackEntry { binary: exe.clone(), offset: offset + 1 }, false);
         assert!(frames.iter().any(|f| f.file.ends_with("src/symbolize.rs")), "{frames:?}");
+        // A caller's frame is looked up one byte before its return address: still inside the function
+        let frames = s.frames(&StackEntry { binary: exe.clone(), offset: offset + 2 }, true);
+        assert!(frames.iter().any(|f| f.file.ends_with("src/symbolize.rs")), "{frames:?}");
+        // An offset outside every loadable segment, a binary that is not there (twice: it is remembered), one that is not
+        // an executable: no frames
+        assert!(s.frames(&StackEntry { binary: exe, offset: u64::MAX / 2 }, false).is_empty());
+        for _ in 0..2 {
+            assert!(s.frames(&StackEntry { binary: "/nonexistent/bin".into(), offset: 1 }, false).is_empty());
+        }
+        assert!(s.frames(&StackEntry { binary: file!().into(), offset: 1 }, false).is_empty());
     }
 }

@@ -1,0 +1,4 @@
+    at w (/r/src/a.mts:10:3)
+    at file:///r/node_modules/undici/x.js:1:1
+    at async Promise.all (index 0)
+    at node:internal/fs/rimraf:79:5

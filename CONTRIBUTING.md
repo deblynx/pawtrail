@@ -19,12 +19,28 @@ The coverage of the Rust code, as the `coverage` job in CI measures it:
 
 ```bash
 cargo install cargo-llvm-cov --locked && rustup component add llvm-tools-preview   # once
-cargo llvm-cov --release --summary-only --fail-under-lines 93 --fail-under-functions 91
+cargo llvm-cov --release --summary-only --fail-under-lines 95 --fail-under-functions 93
 # branches, on nightly Rust (rustup toolchain install nightly --component llvm-tools-preview)
 cargo +nightly llvm-cov --branch --release --summary-only
 ```
 
 When a change lowers the coverage below the floors, add tests rather than lowering the floors. When it rises well above them, raise them in `.github/workflows/pawtrail.yml` (and in `docs/architecture.md`).
+
+### Property-based tests and fuzzing
+
+`tests/properties.rs` runs with `cargo test` (proptest). The tests that compare with Node.js skip themselves without it. When a property fails, proptest shrinks the input and records its seed in `tests/properties.proptest-regressions`: commit that file, so the case is tried first from then on.
+
+Fuzzing needs nightly Rust and cargo-fuzz:
+
+```bash
+rustup toolchain install nightly && cargo install cargo-fuzz --locked
+cd fuzz && cargo +nightly fuzz list
+./run.sh 60 4          # every target for 60 seconds, 4 at a time (seeds/ -> corpus/; crashes in artifacts/<target>/)
+cargo +nightly fuzz run strace corpus/strace       # one target, until stopped
+cargo +nightly fuzz tmin strace artifacts/strace/crash-...   # the smallest input that still crashes
+```
+
+A crash is a test to add: put the minimized input in a unit or property test, fix the code, and keep the input in `fuzz/seeds/<target>/` when it is a useful starting point. In the `lint_rs` target every line number is 0: proc-macro2 turns source locations off under `cfg(fuzzing)`.
 
 [docs/architecture.md](docs/architecture.md) describes the modules, the files a run writes, and where to change what.
 

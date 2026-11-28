@@ -1,0 +1,77 @@
+# Fuzzing (cargo-fuzz, libFuzzer, nightly Rust): every input pawtrail parses that the code under audit or its author can
+# shape (strace's output, hook records, V8 coverage, sources, patterns, pawtrail.json, the reports). See fuzz/ and
+# CONTRIBUTING.md. A minute per target on pull requests; twenty minutes per target every week, with the corpus kept between
+# the weekly runs. A crash fails the job and its input is kept as an artifact.
+name: fuzz
+on:
+  pull_request:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per target
+        default: '600'
+permissions:
+  contents: read
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  fuzz:
+    # The runner can be changed with the repository variable CI_RUNNER; ubuntu-22.04 when it is not set
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-22.04' }}
+    timeout-minutes: 120
+    env:
+      SECONDS_EACH: ${{ github.event_name == 'pull_request' && '60' || github.event.inputs.seconds || '1200' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Nightly Rust
+        run: rustup toolchain install nightly --profile minimal
+      - uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1
+        with:
+          tool: cargo-fuzz@0.13.2
+      # The corpus grown by earlier weekly runs (pull requests read it, they do not save it)
+      - uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      - name: Build the fuzz targets
+        working-directory: fuzz
+        run: cargo +nightly fuzz build
+      - name: Fuzz every target
+        working-directory: fuzz
+        run: |
+          ./run.sh "$SECONDS_EACH" "$(nproc)" | tee logs/summary.txt
+          {
+            echo "## Fuzzing (${SECONDS_EACH} s per target)"
+            echo
+            echo '| Target | Result | Runs | Coverage |'
+            echo '|---|---|---|---|'
+            for t in $(cargo +nightly fuzz list); do
+              last=$(grep -E '^#[0-9]+.*(DONE|pulse|NEW|REDUCE)' "logs/$t.log" | tail -1)
+              runs=$(echo "$last" | grep -oE '^#[0-9]+' | tr -d '#')
+              cov=$(echo "$last" | grep -oE 'cov: [0-9]+' | cut -d' ' -f2)
+              if ls "artifacts/$t"/crash-* "artifacts/$t"/oom-* "artifacts/$t"/timeout-* >/dev/null 2>&1; then res='**crash**'; else res=ok; fi
+              echo "| $t | $res | ${runs:-?} | ${cov:-?} |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          ! ls artifacts/*/crash-* artifacts/*/oom-* artifacts/*/timeout-* >/dev/null 2>&1
+      - name: Keep the crashes
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crashes
+          path: |
+            fuzz/artifacts
+            fuzz/logs
+          retention-days: 30
+      - name: Save the corpus
+        if: always() && github.event_name != 'pull_request'
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}

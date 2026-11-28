@@ -282,3 +282,100 @@ fn the_output_directory_must_not_be_inside_a_writable_directory() {
     assert!(err.contains("is inside the writable directory"), "{err}");
     assert!(std::path::Path::new(&writable).is_dir(), "the writable directory is created");
 }
+
+fn pawtrail(args: &[&str]) -> (Option<i32>, String) {
+    let r = Command::new(env!("CARGO_BIN_EXE_pawtrail")).env_remove("PAWTRAIL_LANG").args(args).output().unwrap();
+    (r.status.code(), String::from_utf8_lossy(&r.stdout).into_owned() + &String::from_utf8_lossy(&r.stderr))
+}
+
+/// The command line: help, a missing or unknown command, an unknown option, and lint's exit code
+#[test]
+fn the_command_line_and_its_exit_codes() {
+    let (code, text) = pawtrail(&["--help"]);
+    assert_eq!(code, Some(0));
+    assert!(text.starts_with("usage: pawtrail"), "{text}");
+    assert_eq!(pawtrail(&["-h"]).0, Some(0));
+    let (code, text) = pawtrail(&[]);
+    assert_eq!(code, Some(2));
+    assert!(text.starts_with("usage: pawtrail"), "{text}");
+    let (code, text) = pawtrail(&["audit", "."]);
+    assert_eq!(code, Some(2));
+    assert!(text.contains("unknown command audit"), "{text}");
+    let (code, text) = pawtrail(&["lint", ".", "--verbose"]);
+    assert_eq!(code, Some(2));
+    assert!(text.contains("unknown option --verbose"), "{text}");
+    let fixtures = format!("{}/tests/fixtures", common::root());
+    let (code, text) = pawtrail(&["lint", &format!("{fixtures}/bad")]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("src/app.mts:12: fs.writeFileSync (fs.write) has no pawtrail annotation"), "{text}");
+    assert_eq!(pawtrail(&["lint", &format!("{fixtures}/good")]).0, Some(0));
+    // An annotation that uses a variable pawtrail.json does not define
+    let project = TempDir::new("pawtrail-vars-");
+    std::fs::create_dir(project.path("src")).unwrap();
+    std::fs::write(project.path("src/a.mts"), "import fs from 'node:fs';\n// pawtrail: fs.write {nowhere}/** -- x\nfs.writeFileSync('a', 'b');\n").unwrap();
+    std::fs::write(project.path("pawtrail.json"), r#"{ "sources": ["src"], "command": ["true"] }"#).unwrap();
+    let (code, text) = pawtrail(&["lint", &project.0]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("define it in pawtrail.json \"vars\""), "{text}");
+}
+
+/// Coverage below its floor: the failure, and where (the CI log is often all one has), in either language
+#[test]
+fn coverage_below_the_floor_says_where() {
+    let project = TempDir::new("pawtrail-cov-");
+    std::fs::create_dir(project.path("src")).unwrap();
+    let src = "export function f(a: number) {\n  if (a > 0) {\n    return a + 1;\n  }\n  return 0;\n}\n";
+    std::fs::write(project.path("src/a.mts"), src).unwrap();
+    std::fs::write(project.path("pawtrail.json"), r#"{ "sources": ["src"], "command": ["true"], "coverage": { "lines": 100 } }"#).unwrap();
+    // f ran, its if never did
+    let start = src.find("if").unwrap();
+    let end = src.find("  return 0").unwrap();
+    let measured = format!(
+        r#"{{"result":[{{"scriptId":"1","url":"file://{}","functions":[{{"functionName":"","ranges":[{{"startOffset":0,"endOffset":{},"count":1}}],"isBlockCoverage":true}},{{"functionName":"f","ranges":[{{"startOffset":0,"endOffset":{},"count":1}},{{"startOffset":{start},"endOffset":{end},"count":0}}],"isBlockCoverage":true}}]}}]}}"#,
+        project.path("src/a.mts"),
+        src.len(),
+        src.len() - 1
+    );
+    let out = TempDir::new("pawtrail-records-");
+    std::fs::create_dir(out.path("coverage")).unwrap();
+    std::fs::write(out.path("coverage/coverage-0.json"), measured).unwrap();
+    std::fs::write(out.path("exit-code"), "0").unwrap();
+    std::fs::write(out.path("strace.log"), "1  execve(\"/usr/bin/true\", [\"true\"], 0x0 /* 3 vars */) = 0\n").unwrap();
+    let (code, text) = pawtrail(&["verify", &project.0, "--out", &out.0]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("Coverage below the floor (lines "), "{text}");
+    assert!(text.contains("Not covered:\n  src/a.mts: lines 2-3\n  src/a.mts:2:3: branch: if (a > 0) {"), "{text}");
+    let (_, text) = pawtrail(&["verify", &project.0, "--out", &out.0, "--lang", "ja"]);
+    assert!(text.contains("通らなかったところ:"), "{text}");
+}
+
+/// run refuses to clear what is not its own output: the audited directory, one around it, the home, the temporary
+/// directory, the root, or something that is not a directory
+#[test]
+fn run_refuses_to_clear_directories_that_are_not_its_output() {
+    let config = good();
+    let file = TempDir::new("pawtrail-notdir-");
+    std::fs::write(file.path("f"), "x").unwrap();
+    for out in [config.root.clone(), util::dirname(&config.root), util::home_dir(), util::tmp_dir(), "/".into(), file.path("f")] {
+        let err = pawtrail::run::check_out_dir(&out, &config).unwrap_err().to_string();
+        assert!(err.contains("run clears the output directory") || err.contains("not a directory"), "{out}: {err}");
+    }
+}
+
+/// The records must not be the writable directory itself either
+#[test]
+fn the_output_directory_must_not_be_a_writable_directory() {
+    let dir = TempDir::new("pawtrail-writable-");
+    let writable = dir.path("w");
+    std::fs::create_dir(&writable).unwrap();
+    std::fs::write(dir.path("pawtrail.json"), format!(r#"{{"command": ["true"], "writable": ["{writable}"]}}"#)).unwrap();
+    let config = pawtrail::config::load_config(&dir.0).unwrap();
+    let p = run_paths(&writable);
+    let vars = pawtrail::verify::default_vars(&config, &p.tmp, &p.coverage).unwrap();
+    let err = pawtrail::run::run_sandboxed(&config, &p, &vars.map, false).unwrap_err().to_string();
+    if err.contains("is not installed") {
+        assert!(std::env::var("PAWTRAIL_REQUIRE_SANDBOX").is_err(), "{err}");
+        return;
+    }
+    assert!(err.contains("is inside the writable directory"), "{err}");
+}

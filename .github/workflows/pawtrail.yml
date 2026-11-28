@@ -79,7 +79,7 @@ jobs:
           retention-days: 30
 
   # The coverage of pawtrail's own Rust code, measured with cargo-llvm-cov while the tests run (the sandbox tests included),
-  # in the job summary, with floors a little below where it is (lines 94.5%, functions 93.3% when they were set). (The
+  # in the job summary, with floors a little below where it is (lines 96.0%, functions 94.2% when they were set). (The
   # coverage in the self-audit's report is of the JavaScript in assets/ only.)
   coverage:
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-22.04' }}
@@ -116,9 +116,9 @@ jobs:
           PAWTRAIL_REQUIRE_SANDBOX: '1'
         run: |
           set -o pipefail
-          cargo llvm-cov --release --locked --summary-only --fail-under-lines 93 --fail-under-functions 91 | tee coverage.txt
+          cargo llvm-cov --release --locked --summary-only --fail-under-lines 95 --fail-under-functions 93 | tee coverage.txt
           {
-            echo '## Coverage of the Rust code (cargo-llvm-cov; floors: lines 93%, functions 91%)'
+            echo '## Coverage of the Rust code (cargo-llvm-cov; floors: lines 95%, functions 93%)'
             echo
             echo '```'
             cat coverage.txt

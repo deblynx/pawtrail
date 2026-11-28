@@ -1,0 +1,63 @@
+{
+  "$comment": "pawtrail audits itself: its tests (built beforehand: cargo test --release --no-run) run in its sandbox, and the operations of its Rust code are told apart by their stacks. The tests that run the sandbox themselves skip there (strace cannot run under strace); the bwrap they start to check for it creates its mount points and, without root, maps the user namespace (/proc/<pid>/uid_map ...).",
+  "sources": [
+    "src",
+    "assets"
+  ],
+  "tests": [
+    "tests"
+  ],
+  "command": [
+    "cargo",
+    "test",
+    "--release",
+    "--offline",
+    "--locked",
+    "--lib",
+    "--bins",
+    "--tests"
+  ],
+  "writable": [
+    "{root}/target"
+  ],
+  "allow": {
+    "tests": {
+      "fs.write": [
+        "{tmp}/**"
+      ],
+      "exec": [
+        "bwrap",
+        "strace",
+        "{root}/target/release/pawtrail",
+        "{node}"
+      ]
+    },
+    "unhooked": {
+      "exec": [
+        "{root}/target/release/deps/*",
+        "true",
+        "sh"
+      ],
+      "fs.write": [
+        "{root}/target/release/.cargo-lock",
+        "{root}/target/release/.cargo-build-lock",
+        "{root}/target/release/.cargo-artifact-lock",
+        "{hosttmp}/newroot",
+        "{hosttmp}/oldroot",
+        "{tmp}/pawtrail-tmp-*/**",
+        "/proc/*/uid_map",
+        "/proc/*/gid_map",
+        "/proc/*/setgroups",
+        "{tmp}/pawtrail-hooktest-*/**"
+      ]
+    }
+  },
+  "ignore": {
+    "fs.write": [
+      "/dev/**",
+      "{home}/.cargo/.package-cache",
+      "{home}/.cargo/.package-cache-mutate",
+      "{home}/.cargo/.global-cache"
+    ]
+  }
+}

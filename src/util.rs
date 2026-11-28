@@ -94,24 +94,29 @@ pub fn relative(from: &str, to: &str) -> String {
 
 /// path.dirname (POSIX)
 pub fn dirname(p: &str) -> String {
-    if p.is_empty() {
+    // Node's algorithm: from the end, the first slash after a character that is not one; only that slash is cut, so a
+    // doubled slash before the last segment keeps one ("a/b//c" -> "a/b/"), and "//a" gives "//"
+    let b = p.as_bytes();
+    if b.is_empty() {
         return ".".into();
     }
-    let trimmed = p.trim_end_matches('/');
-    if trimmed.is_empty() {
-        return "/".into();
-    }
-    match trimmed.rfind('/') {
-        None => ".".into(),
-        Some(0) => "/".into(),
-        Some(i) => {
-            let d = trimmed[..i].trim_end_matches('/');
-            if d.is_empty() {
-                "/".into()
-            } else {
-                d.to_string()
+    let has_root = b[0] == b'/';
+    let mut end = None;
+    let mut matched_slash = true;
+    for i in (1..b.len()).rev() {
+        if b[i] == b'/' {
+            if !matched_slash {
+                end = Some(i);
+                break;
             }
+        } else {
+            matched_slash = false;
         }
+    }
+    match end {
+        None => (if has_root { "/" } else { "." }).into(),
+        Some(1) if has_root => "//".into(),
+        Some(i) => p[..i].to_string(),
     }
 }
 

@@ -112,8 +112,12 @@ flowchart LR
 
 pawtrail 自身のコードの外部操作にも `pawtrail` 注釈が要ります。CI が `pawtrail lint .` と自己監査(`pawtrail run .`)を走らせます。
 
+## テスト
+
+単体テストと端から端までのテスト(README の「実装とテスト」)のほかに、`tests/properties.rs` の性質ベースのテスト(Node.js をまねた補助関数を Node.js そのものと突き合わせ、乱数で作った実行で `verify` の不変条件を確かめる)と、`fuzz/` のファジング(監査するコードやその作者が形を変えられる入力すべて)があります。これらは、ほかのテストで見つからなかった不具合を見つけました: パターンの途中の `**` がディレクトリを 1 つ要求していた、二重のスラッシュで `dirname` が Node と違った、詳細の違う判定がまとめられていた、UDP を記録していなかった。
+
 ## pawtrail 自身のカバレッジ
 
-- **Rust**: CI の `coverage` ジョブが、テスト(サンドボックスを使うものを含む)を走らせながら cargo-llvm-cov で Rust のコードのカバレッジを測り、ジョブの Summary に出し、下限(行 93%、関数 91%。設けたときは 94.5% と 93.3%)を下回ると失敗にします。手元では `cargo llvm-cov --release`(`cargo install cargo-llvm-cov` と `rustup component add llvm-tools-preview` が要る)。
-- **Rust の分岐**: `branch-coverage` ジョブが nightly の Rust(`cargo +nightly llvm-cov --branch`)で、参考値として測ります(追加したときは 79.4%)。数えるのは `if`・`while`・`&&`・`||` の条件で、`match` の腕は数えません。行とリージョンの数え方は安定版のジョブと違います。
+- **Rust**: CI の `coverage` ジョブが、テスト(サンドボックスを使うものを含む)を走らせながら cargo-llvm-cov で Rust のコードのカバレッジを測り、ジョブの Summary に出し、下限(行 95%、関数 93%。設けたときは 96.0% と 94.2%)を下回ると失敗にします。手元では `cargo llvm-cov --release`(`cargo install cargo-llvm-cov` と `rustup component add llvm-tools-preview` が要る)。
+- **Rust の分岐**: `branch-coverage` ジョブが nightly の Rust(`cargo +nightly llvm-cov --branch`)で、参考値として測ります(最後に測ったときは 85.4%。76% を下回るファイルは無い)。数えるのは `if`・`while`・`&&`・`||` の条件で、`match` の腕は数えません。行とリージョンの数え方は安定版のジョブと違います。
 - **自己監査のカバレッジ**(そのレポートと PR コメントに出るもの)は、`assets/` の JavaScript の V8 カバレッジだけです。pawtrail は、監査するツールの Rust のカバレッジをまだ測りません。`assets/report/report.js` はブラウザで動き、テストでは実行されないので、この数字は低く出ます。pawtrail のカバレッジではありません。
