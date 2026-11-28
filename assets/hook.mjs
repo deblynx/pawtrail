@@ -1,12 +1,13 @@
 // The recording hook (plain JavaScript: it runs inside the audited Node processes, any Node version with --import). Loaded into every audited Node process with NODE_OPTIONS=--import=<this file>; writes one JSON line per
 // external operation to $PAWTRAIL_LOG_DIR/hook-<pid>.jsonl.
 //
-// It wraps the public APIs (fs writes, net/tls connections, child processes, workers, native addons, fetch) and records the
+// It wraps the public APIs (fs writes, net/tls connections, UDP, child processes, workers, native addons, fetch) and records the
 // operation, its target and the JS stack at the call. It is for attribution only and can be bypassed (process.binding,
 // native code, child processes started with an empty environment): the sandbox enforces, strace catches what this misses.
 // It must not change behavior: every wrapper calls the original with the same arguments and returns its result.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import childProcess from 'node:child_process';
+import dgram from 'node:dgram';
 import fs from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
@@ -189,7 +190,7 @@ function wrap(obj, name, fn) {
   const orig = obj[name];
   if (typeof orig !== 'function') return;
   const wrapped = function (...args) {
-    fn(args);
+    fn(args, this);
     return orig.apply(this, args);
   };
   Object.defineProperties(wrapped, Object.getOwnPropertyDescriptors(orig));
@@ -238,6 +239,38 @@ function connTarget(args) {
 // pawtrail: net * -- wraps connect to record it (does not connect by itself)
 wrap(net.Socket.prototype, 'connect', (a) => record('net', 'connect', connTarget(a), { params: params(Array.isArray(a[0]) ? a[0] : a, []) }));
 wrap(tls, 'connect', (a) => record('net', 'tls.connect', connTarget(a), { params: params(a, []) }));
+
+// --- dgram: UDP. The sink the lint sees (and the annotation it asks for) is createSocket, so a socket keeps the stack of
+// its creation, and its connects and sends are recorded with that stack first: they are judged by createSocket's
+// annotation. A connected socket's sends go where its connect said (recorded there); the others name their address ---
+const CREATED = Symbol('pawtrail.created');
+// pawtrail: net * -- wraps createSocket to keep where the socket was created (does not send by itself)
+const origCreateSocket = dgram.createSocket;
+// pawtrail: net * -- see origCreateSocket
+dgram.createSocket = function (...args) {
+  const socket = origCreateSocket.apply(this, args);
+  try {
+    socket[CREATED] = stackNow();
+  } catch {}
+  return socket;
+};
+const udpTarget = (port, address) => `${typeof address === 'string' && address ? address : 'localhost'}:${port}`;
+const udpStack = (socket) => (socket?.[CREATED] ? { stack: `${socket[CREATED]}\n${stackNow()}` } : {});
+wrap(dgram.Socket.prototype, 'connect', (a, socket) =>
+  record('net', 'dgram.connect', udpTarget(a[0], a[1]), { params: params(a, []), ...udpStack(socket) }),
+);
+wrap(dgram.Socket.prototype, 'send', (a, socket) => {
+  try {
+    socket.remoteAddress(); // throws unless connected
+    return;
+  } catch {}
+  // An unbound socket binds first, then Node calls send again by itself: only the caller's call is recorded
+  if (!stackNow().split('\n').some((l) => l.trim() && !/[( ]node:/.test(l))) return;
+  // send(msg[, offset, length], port[, address][, callback]), read as Node reads it
+  const [port, address] = a[4] || (a[3] && typeof a[3] !== 'function') ? [a[3], a[4]] : [a[1], a[2]];
+  if (port === undefined || typeof port === 'function') return;
+  record('net', 'dgram.send', udpTarget(port, address), { params: params(a, [0]), ...udpStack(socket) });
+});
 
 // fetch: record at the call (the connection itself happens later, after the caller's stack is gone), and carry the call
 // site to the connection through AsyncLocalStorage

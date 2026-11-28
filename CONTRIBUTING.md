@@ -19,8 +19,12 @@ The coverage of the Rust code, as the `coverage` job in CI measures it:
 
 ```bash
 cargo install cargo-llvm-cov --locked && rustup component add llvm-tools-preview   # once
-cargo llvm-cov --release --summary-only
+cargo llvm-cov --release --summary-only --fail-under-lines 93 --fail-under-functions 91
+# branches, on nightly Rust (rustup toolchain install nightly --component llvm-tools-preview)
+cargo +nightly llvm-cov --branch --release --summary-only
 ```
+
+When a change lowers the coverage below the floors, add tests rather than lowering the floors. When it rises well above them, raise them in `.github/workflows/pawtrail.yml` (and in `docs/architecture.md`).
 
 [docs/architecture.md](docs/architecture.md) describes the modules, the files a run writes, and where to change what.
 

@@ -86,17 +86,19 @@ pub fn origin(file: &str) -> Origin {
     if file.starts_with("/rustc/") || file.contains("/lib/rustlib/") {
         return Origin::Std;
     }
-    for marker in ["/.cargo/registry/src/", "/.cargo/git/checkouts/"] {
-        if let Some(i) = file.find(marker) {
-            // <index or repository>/<name>-<version or revision>/...
-            let rest = &file[i + marker.len()..];
-            let dir = rest.split('/').nth(1).unwrap_or("");
-            let name = match dir.rsplit_once('-') {
-                Some((n, v)) if v.chars().next().is_some_and(|c| c.is_ascii_digit()) || marker.contains("git") => n,
-                _ => dir,
-            };
-            return Origin::Crate(name.to_string());
-        }
+    // A registry: <index>/<name>-<version>/...
+    if let Some(i) = file.find("/.cargo/registry/src/") {
+        let dir = file[i..].split('/').nth(5).unwrap_or("");
+        let name = match dir.rsplit_once('-') {
+            Some((n, v)) if v.chars().next().is_some_and(|c| c.is_ascii_digit()) => n,
+            _ => dir,
+        };
+        return Origin::Crate(name.to_string());
+    }
+    // A git dependency: <name>-<hash of the repository URL>/<revision>/... (the name is the repository's)
+    if let Some(i) = file.find("/.cargo/git/checkouts/") {
+        let dir = file[i..].split('/').nth(4).unwrap_or("");
+        return Origin::Crate(dir.rsplit_once('-').map_or(dir, |(n, _)| n).to_string());
     }
     Origin::Own
 }
@@ -110,6 +112,11 @@ mod tests {
         assert_eq!(origin("/rustc/2d81/library/std/src/fs.rs"), Origin::Std);
         assert_eq!(origin("/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.154/src/de.rs"), Origin::Crate("serde_json".into()));
         assert_eq!(origin("/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/oxc_ast-0.157.0/src/a.rs"), Origin::Crate("oxc_ast".into()));
+        assert_eq!(origin("/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/x-beta/src/a.rs"), Origin::Crate("x-beta".into()));
+        // a git dependency: the name is in the checkout's directory, not in the revision's
+        assert_eq!(origin("/home/u/.cargo/git/checkouts/ureq-4f1c2a9e8b7d6c5f/a1b2c3d/src/lib.rs"), Origin::Crate("ureq".into()));
+        assert_eq!(origin("/home/u/.cargo/git/checkouts/my-crate-4f1c2a9e8b7d6c5f/a1b2c3d/src/lib.rs"), Origin::Crate("my-crate".into()));
+        assert_eq!(origin("/usr/lib/rustlib/src/rust/library/core/src/x.rs"), Origin::Std);
         assert_eq!(origin("/w/pawtrail/src/run.rs"), Origin::Own);
     }
 

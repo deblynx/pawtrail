@@ -5,7 +5,7 @@ use regex::Regex;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-pub const STRACE_SYSCALLS: [&str; 29] = [
+pub const STRACE_SYSCALLS: [&str; 31] = [
     "open",
     "openat",
     "openat2",
@@ -29,6 +29,8 @@ pub const STRACE_SYSCALLS: [&str; 29] = [
     "fchdir",
     "connect",
     "sendto",
+    "sendmsg",
+    "sendmmsg",
     "execve",
     "execveat",
     "clone",
@@ -281,6 +283,14 @@ fn sockaddr(arg: Option<&String>) -> Option<String> {
     None
 }
 
+/// The address of a message header as strace prints it (`{msg_name={sa_family=AF_INET, ...}, msg_namelen=16, ...}`):
+/// none when the socket is connected (`msg_name=NULL`). Only the name at the start is read, never the data after it
+fn msg_name(hdr: &str) -> Option<String> {
+    let name = hdr.strip_prefix("{msg_name=")?;
+    let end = name.find("}, msg_namelen=")?;
+    sockaddr(Some(&name[..=end].to_string()))
+}
+
 /// ` > /path/to/binary(symbol+0x12) [0x3456]` (the part after ` > `)
 fn parse_frame(s: &str) -> Option<StackEntry> {
     let (head, off) = s.rsplit_once(" [0x")?;
@@ -485,6 +495,24 @@ pub fn parse_strace(text: &str, initial_cwd: &str) -> StraceResult {
             "sendto" => {
                 if let Some(t) = sockaddr(arg(4)) {
                     add("net", t);
+                }
+            }
+            // UDP (Node's dgram sends with sendmsg): one operation per address a message was sent to
+            "sendmsg" => {
+                if let Some(t) = arg(1).and_then(|h| msg_name(h)) {
+                    add("net", t);
+                }
+            }
+            "sendmmsg" => {
+                let list = arg(1).and_then(|l| l.strip_prefix('[')).and_then(|l| l.strip_suffix(']')).unwrap_or("");
+                let mut seen = vec![];
+                for m in split_args(list) {
+                    if let Some(t) = m.strip_prefix("{msg_hdr=").and_then(msg_name) {
+                        if !seen.contains(&t) {
+                            seen.push(t.clone());
+                            add("net", t);
+                        }
+                    }
                 }
             }
             _ => {}

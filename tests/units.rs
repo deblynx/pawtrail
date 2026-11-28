@@ -189,6 +189,8 @@ fn secrets_in_call_arguments_are_masked() {
         (r#"["sh", "-c", "true --password 'ALPHA SECRET_TAIL' && echo ok"]"#, r#"["sh", "-c", "true --password <secret> && echo ok"]"#),
         (r#"["sh", "-c", "true --password \"ALPHA SECRET_TAIL\" x"]"#, r#"["sh", "-c", "true --password <secret> x"]"#),
         (r#"["sh", "-c", "echo plain \"text\""]"#, r#"["sh", "-c", "echo plain \"text\""]"#),
+        // a masked string is quoted again as strace would: quotes, backslashes, new lines, tabs, other control characters
+        (r#"["sh", "-c", "echo \"a\\b\"\n\t\1; tool --password X"]"#, r#"["sh", "-c", "echo \"a\\b\"\n\t\x01; tool --password <secret>"]"#),
     ] {
         assert_eq!(redact_strace(given), want, "{given}");
     }
@@ -587,4 +589,232 @@ fn comment_a_short_summary_with_a_marker_failures_first() {
     assert!(md.contains("| 行 | 90.0%(9 / 10) |"));
     assert!(md.contains("| 注釈の無い場所から発生 | net | `1.2.3.4:80` | `src/a.mts:3` |  | t1 | 2 |"));
     assert!(md.contains("ツール本体の外部操作(1 行"));
+}
+
+/// The code that never ran, the exclusions, the sinks not reached and a cut stack, in report.md and in the comment, in
+/// both languages; and a comment that would be too long for GitHub is cut
+#[test]
+fn reports_list_what_never_ran_and_the_exclusions_in_both_languages() {
+    use pawtrail::coverage::{Ignored, Risk};
+    let coverage = vec![FileCoverage {
+        file: "/r/src/a.mts".into(),
+        lines: 10,
+        covered: 7,
+        uncovered: vec![4, 5, 6],
+        executable: (1..=10).collect(),
+        not_loaded: false,
+        ignored: vec![
+            Ignored { line: 8, lines: vec![8, 9], reason: "another OS".into(), risk: Some(Risk { level: "review", rule: "call" }) },
+            Ignored { line: 10, lines: vec![10], reason: "defensive".into(), risk: Some(Risk { level: "low", rule: "throw" }) },
+        ],
+        problems: vec![],
+        functions: Counts { total: 3, covered: 2 },
+        branches: Counts { total: 4, covered: 3 },
+        missed: vec![
+            Missed {
+                line: 4,
+                col: 1,
+                kind: "function",
+                name: Some("save".into()),
+                code: "function save() {".into(),
+                start: 0,
+                end: 1,
+                risk: Some(Risk { level: "high", rule: "external-op" }),
+            },
+            Missed {
+                line: 6,
+                col: 3,
+                kind: "branch",
+                name: None,
+                code: "if (x) `y`".into(),
+                start: 2,
+                end: 3,
+                risk: Some(Risk { level: "low", rule: "value" }),
+            },
+        ],
+    }];
+    let lint =
+        LintResult { sinks: vec![Sink { file: "/r/src/a.mts".into(), line: 5, kind: "fs.write", api: "fs.writeFileSync".into() }], ..Default::default() };
+    let mut s = summary();
+    s.functions = Some(pawtrail::verify::Counts { total: 3, covered: 2 });
+    s.branches = Some(pawtrail::verify::Counts { total: 4, covered: 3 });
+    s.cut_stacks = 2;
+
+    let md = report::markdown(&[], &s, &[], Some(&coverage), Some(&lint), "/r", Lang::En);
+    for want in [
+        "- Functions: 66.7% (2 / 3), branches: 75.0% (3 / 4)",
+        "force-frame-pointers=yes` so that it can follow them): 2",
+        "| src/a.mts | 70.0% | 66.7% | 75.0% | **1** / 1 (lines 5) | 4-6 | 3 |",
+        "### Code that never ran (2: high 1, check 0, low 1)",
+        "| high | src/a.mts:4:1 | function save | contains an external operation | `function save() {` |",
+        "| low | src/a.mts:6:3 | branch | only a value | `if (x) 'y'` |",
+        "### Lines excluded from coverage (2)",
+        "| check | src/a.mts:8 | 8-9 | another OS | calls a function |",
+    ] {
+        assert!(md.contains(want), "{want}\n{md}");
+    }
+    let md = report::markdown(&[], &s, &[], Some(&coverage), Some(&lint), "/r", Lang::Ja);
+    for want in [
+        "- 関数: 66.7%(2 / 3)、分岐: 75.0%(3 / 4)",
+        "でビルドすると辿れる): 2 件",
+        "| src/a.mts | 70.0% | 66.7% | 75.0% | **1** / 1(5 行) | 4-6 | 3 |",
+        "### 通らなかった処理(2 件: 高 1、要確認 0、低 1)",
+        "| 高 | src/a.mts:4:1 | 関数 save | 外部操作を含む | `function save() {` |",
+        "### カバレッジから除外した行(2 箇所)",
+        "| 要確認 | src/a.mts:8 | 8-9 | another OS | 関数を呼ぶ |",
+    ] {
+        assert!(md.contains(want), "{want}\n{md}");
+    }
+
+    let comment = report::comment_markdown("x", "/r", &s, &[], &[], Some(&coverage), Lang::En);
+    for want in [
+        "| Exclusions | 2 (high 0, check 1, low 1) |",
+        "| `src/a.mts` | 70.0% | 66.7% | 75.0% | 4:1 high, 6:3 low |",
+        "Exclusions classified \"high\" or \"check\" (1)",
+        "| check | `src/a.mts:8` | another OS |",
+    ] {
+        assert!(comment.contains(want), "{want}\n{comment}");
+    }
+    let comment = report::comment_markdown("x", "/r", &s, &[], &[], Some(&coverage), Lang::Ja);
+    for want in ["| 除外 | 2 か所(高 0、要確認 1、低 1) |", "| `src/a.mts` | 70.0% | 66.7% | 75.0% | 4:1 高、6:3 低 |", "除外のうち「高」「要確認」(1 か所)"]
+    {
+        assert!(comment.contains(want), "{want}\n{comment}");
+    }
+
+    // Too long for a comment: cut, with a pointer to report.html
+    let many: Vec<Finding> = (0..2000)
+        .map(|i| Finding { rule: "unannotated", fail: true, kind: Some("net".into()), targets: vec![format!("10.0.0.{i}:80")], count: 1, ..Default::default() })
+        .collect();
+    let captures: Vec<Capture> = (0..2000)
+        .map(|i| Capture {
+            source: "js",
+            rule: Some("unannotated"),
+            kind: "net".into(),
+            ops: vec!["x".repeat(40)],
+            site: Some(format!("src/f{i}.mts:1")),
+            count: 1,
+            ..Default::default()
+        })
+        .collect();
+    for (lang, tail) in [(Lang::En, "… (cut: too long; see report.html)"), (Lang::Ja, "…(長すぎるので省略。report.html を参照)")] {
+        let c = report::comment_markdown("x", "/r", &s, &many, &captures, None, lang);
+        assert!(c.trim_end().ends_with(tail), "{lang:?}");
+        assert!(c.encode_utf16().count() < 60_100);
+        assert!(c.contains(lang.pick("1960 more (see report.html)", "ほか 1960 件(report.html を参照)")), "{lang:?}");
+    }
+}
+
+/// Every syscall that writes, links, connects or sends is an operation, with its target resolved against the working
+/// directory or the directory descriptor; reads are not
+#[test]
+fn strace_every_kind_of_write_with_its_target() {
+    let log = [
+        r#"100  execve("/usr/bin/node", ["node", "t.mts"], 0x0 /* 3 vars */) = 0"#,
+        r#"100  open("o1", O_WRONLY|O_APPEND) = 3</w/o1>"#,
+        r#"100  open("r1", O_RDONLY) = 3</w/r1>"#,
+        r#"100  creat("c1", 0644) = 3</w/c1>"#,
+        r#"100  unlink("u1") = 0"#,
+        r#"100  rmdir("d1") = 0"#,
+        r#"100  truncate("t1", 0) = 0"#,
+        r#"100  chmod("m1", 0755) = 0"#,
+        r#"100  mkdirat(7</w/sub>, "d2", 0777) = 0"#,
+        r#"100  unlinkat(AT_FDCWD</w>, "u2", 0) = 0"#,
+        r#"100  fchmodat(7</w/sub>, "m2", 0644) = 0"#,
+        r#"100  rename("a", "r1") = 0"#,
+        r#"100  link("a", "l1") = 0"#,
+        r#"100  symlink("/etc/passwd", "s1") = 0"#,
+        r#"100  renameat(AT_FDCWD</w>, "a", 7</w/sub>, "r2") = 0"#,
+        r#"100  linkat(AT_FDCWD</w>, "a", 7</w/sub>, "l2", 0) = 0"#,
+        r#"100  symlinkat("/etc/passwd", 7</w/sub>, "s2") = 0"#,
+        r#"100  chdir("sub") = 0"#,
+        r#"100  unlink("u3") = 0"#,
+        r#"100  fchdir(8</other>) = 0"#,
+        r#"100  unlink("u4") = 0"#,
+        r#"100  sendto(9<socket:[4]>, "x", 1, 0, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.0.2.53")}, 16) = 1"#,
+        // UDP: the address of each message; none on a connected socket (its connect is the operation); never what the data says
+        r#"100  sendmsg(20<socket:[5]>, {msg_name={sa_family=AF_INET, sin_port=htons(9), sin_addr=inet_addr("192.0.2.9")}, msg_namelen=16, msg_iov=[{iov_base="x", iov_len=1}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, 0) = -1 ENETUNREACH (Network is unreachable)"#,
+        r#"100  sendmsg(21<socket:[6]>, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="sa_family=AF_INET, sin_port=htons(1), sin_addr=inet_addr("6.6.6.6")", iov_len=60}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, 0) = 60"#,
+        r#"100  sendmmsg(22<socket:[7]>, [{msg_hdr={msg_name={sa_family=AF_INET6, sin6_port=htons(53), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2001:db8::1", &sin6_addr), sin6_scope_id=0}, msg_namelen=28, msg_iov=[{iov_base="a", iov_len=1}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, msg_len=1}, {msg_hdr={msg_name={sa_family=AF_INET6, sin6_port=htons(53), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2001:db8::1", &sin6_addr), sin6_scope_id=0}, msg_namelen=28, msg_iov=[{iov_base="b", iov_len=1}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, msg_len=1}, {msg_hdr={msg_name={sa_family=AF_INET, sin_port=htons(123), sin_addr=inet_addr("192.0.2.123")}, msg_namelen=16, msg_iov=[{iov_base="c", iov_len=1}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, msg_len=1}], 3, 0) = 3"#,
+        r#"100  sendmmsg(23<socket:[8]>, [{msg_hdr={msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="d", iov_len=1}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, msg_len=1}], 1, 0) = 1"#,
+    ]
+    .join("\n");
+    let r = parse_strace(&log, "/w");
+    let ev: Vec<(&str, &str)> = r.events.iter().map(|e| (e.kind, e.target.as_str())).collect();
+    assert_eq!(
+        ev,
+        [
+            ("fs.write", "/w/o1"),
+            ("fs.write", "/w/c1"),
+            ("fs.write", "/w/u1"),
+            ("fs.write", "/w/d1"),
+            ("fs.write", "/w/t1"),
+            ("fs.write", "/w/m1"),
+            ("fs.write", "/w/sub/d2"),
+            ("fs.write", "/w/u2"),
+            ("fs.write", "/w/sub/m2"),
+            ("fs.write", "/w/r1"),
+            ("fs.write", "/w/l1"),
+            ("fs.write", "/w/s1"),
+            ("fs.write", "/w/sub/r2"),
+            ("fs.write", "/w/sub/l2"),
+            ("fs.write", "/w/sub/s2"),
+            ("fs.write", "/w/sub/u3"),
+            ("fs.write", "/other/u4"),
+            ("net", "192.0.2.53:53"),
+            ("net", "192.0.2.9:9"),
+            ("net", "[2001:db8::1]:53"),
+            ("net", "192.0.2.123:123"),
+        ]
+    );
+}
+
+/// The sinks of a Rust file: HTTP crates, raw system calls, native libraries and extern blocks, found through renamed,
+/// grouped and glob imports; nothing in test code (any(test, ..) is test code only when every other choice is false)
+#[test]
+fn rust_sinks_through_every_kind_of_import() {
+    let src = r#"use std::fs::{self, write as put};
+use std::process::Command as Cmd;
+use ureq::get;
+use libc::*;
+fn a() {
+    put("a", "x").unwrap();
+    fs::remove_file("b").unwrap();
+    Cmd::new("git").status().unwrap();
+    get("https://example.com").call().unwrap();
+    reqwest::Client::new();
+    unsafe { syscall(1) };
+    unsafe { libloading::Library::new("x.so") }.unwrap();
+    ureq::json!({});
+}
+extern "C" {
+    fn f();
+}
+struct S;
+impl S {
+    #[test]
+    fn t() { put("t", "x").unwrap(); }
+    fn u() { put("u", "x").unwrap(); }
+}
+#[cfg(any(not(test), unix))]
+fn v() { put("v", "x").unwrap(); }
+"#;
+    let l = pawtrail::lint_rs::lint_file("/r/src/a.rs", src);
+    let sinks: Vec<(usize, &str)> = l.sinks.iter().map(|s| (s.line, s.kind)).collect();
+    assert_eq!(
+        sinks,
+        [
+            (6, "fs.write"),
+            (7, "fs.write"),
+            (8, "exec"),
+            (9, "net"),
+            (10, "net"),
+            (11, "dynamic"),
+            (12, "addon"),
+            (15, "dynamic"),
+            (22, "fs.write"),
+            (25, "fs.write")
+        ],
+        "{:?}",
+        l.sinks
+    );
 }

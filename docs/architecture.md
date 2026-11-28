@@ -114,5 +114,6 @@ Every external operation in pawtrail's own code needs a `pawtrail` annotation: C
 
 ## Coverage of pawtrail itself
 
-- **Rust**: the `coverage` job in CI measures the Rust code with cargo-llvm-cov while the tests run (the sandbox tests included), and puts the summary in the job summary. Locally: `cargo llvm-cov --release` (needs `cargo install cargo-llvm-cov` and `rustup component add llvm-tools-preview`).
+- **Rust**: the `coverage` job in CI measures the Rust code with cargo-llvm-cov while the tests run (the sandbox tests included), puts the summary in the job summary, and fails under its floors (lines 93%, functions 91%; they were 94.5% and 93.3% when the floors were set). Locally: `cargo llvm-cov --release` (needs `cargo install cargo-llvm-cov` and `rustup component add llvm-tools-preview`).
+- **Rust branches**: the `branch-coverage` job measures them on nightly Rust (`cargo +nightly llvm-cov --branch`), for information only (79.4% when it was added). It counts the conditions of `if`, `while`, `&&` and `||`, not `match` arms; its lines and regions are counted differently from the stable job's.
 - **The self-audit's coverage** (in its report and pull request comment) is the V8 coverage of the JavaScript in `assets/` only: pawtrail does not measure Rust coverage of the tools it audits yet. `assets/report/report.js` runs in a browser, never in the tests, so that number stays low; it is not the coverage of pawtrail.

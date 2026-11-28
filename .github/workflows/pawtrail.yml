@@ -79,7 +79,8 @@ jobs:
           retention-days: 30
 
   # The coverage of pawtrail's own Rust code, measured with cargo-llvm-cov while the tests run (the sandbox tests included),
-  # in the job summary. No floor yet. (The coverage in the self-audit's report is of the JavaScript in assets/ only.)
+  # in the job summary, with floors a little below where it is (lines 94.5%, functions 93.3% when they were set). (The
+  # coverage in the self-audit's report is of the JavaScript in assets/ only.)
   coverage:
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-22.04' }}
     timeout-minutes: 30
@@ -114,9 +115,51 @@ jobs:
         env:
           PAWTRAIL_REQUIRE_SANDBOX: '1'
         run: |
-          cargo llvm-cov --release --locked --summary-only | tee coverage.txt
+          set -o pipefail
+          cargo llvm-cov --release --locked --summary-only --fail-under-lines 93 --fail-under-functions 91 | tee coverage.txt
           {
-            echo '## Coverage of the Rust code (cargo-llvm-cov)'
+            echo '## Coverage of the Rust code (cargo-llvm-cov; floors: lines 93%, functions 91%)'
+            echo
+            echo '```'
+            cat coverage.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Branch coverage needs nightly Rust (cargo llvm-cov --branch is unstable). It counts the conditions of if, while, && and
+  # || (true and false), not match arms. For information only: nightly can break any day, so this job never fails the run
+  branch-coverage:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-22.04' }}
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Install bubblewrap and strace
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap strace
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - name: Nightly Rust
+        run: rustup toolchain install nightly --profile minimal --component llvm-tools-preview
+      - uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1
+        with:
+          tool: cargo-llvm-cov@0.9.1
+      - name: Branch coverage of the Rust code
+        env:
+          PAWTRAIL_REQUIRE_SANDBOX: '1'
+        run: |
+          set -o pipefail
+          cargo +nightly llvm-cov --branch --release --locked --summary-only | tee coverage.txt
+          {
+            echo '## Branch coverage of the Rust code (nightly, for information)'
+            echo
+            echo 'Lines and regions here are counted differently from the `coverage` job; compare branches only.'
             echo
             echo '```'
             cat coverage.txt

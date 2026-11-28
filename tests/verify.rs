@@ -350,6 +350,51 @@ fn run_violations_are_found_with_the_site_and_the_test() {
     assert!(out.contains("src/app.mts:12: fs.writeFileSync (fs.write) has no pawtrail annotation"), "{out}");
 }
 
+/// UDP: sends and connects are judged by the annotation of the socket's createSocket (the sink the lint sees); a send
+/// outside the network is denied by the sandbox and recorded (sendmsg), connected or not
+#[test]
+fn run_udp_is_judged_by_where_the_socket_was_created() {
+    if !sandbox_ok() {
+        return;
+    }
+    let (code, report, out) = audit("udp");
+    assert_eq!(code, 1, "{out}");
+    let mut got: Vec<String> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            format!(
+                "{} {} {} {}",
+                f["rule"].as_str().unwrap(),
+                f["op"].as_str().unwrap_or(""),
+                f["site"].as_str().unwrap_or(""),
+                f["targets"][0].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            "outside-pattern dgram.connect src/app.mts:16 192.0.2.10:9",
+            "outside-pattern dgram.send src/app.mts:6 192.0.2.9:9",
+            "sandbox-denied connect src/app.mts:16 192.0.2.10:9",
+            "sandbox-denied sendmsg src/app.mts:6 192.0.2.9:9",
+        ],
+        "{out}"
+    );
+    // The local send is allowed by the annotation, once, and strace saw it
+    let local: Vec<(String, u64, u64)> = report["captures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["targets"][0] == "127.0.0.1:9")
+        .map(|c| (c["basis"].as_str().unwrap().to_string(), c["count"].as_u64().unwrap(), c["confirmed"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(local, [("annotation src/app.mts:5".to_string(), 1, 1)]);
+}
+
 // --- Rust tools: the stacks of strace -k, mapped to source lines ---
 
 use pawtrail::strace::StackEntry;
@@ -478,4 +523,138 @@ fn a_stack_strace_could_not_follow_is_counted() {
     assert_eq!(v.summary.cut_stacks, 1);
     let md = pawtrail::report::markdown(&v.findings, &v.summary, &v.captures, None, None, ROOT, pawtrail::lang::Lang::En);
     assert!(md.contains("force-frame-pointers"), "{md}");
+}
+
+/// Every capture says what allowed it, in English in report.json, and the reports show it in their language
+#[test]
+fn every_capture_says_what_allowed_it() {
+    use pawtrail::lang::Lang;
+    use pawtrail::verify::basis_text;
+    let own = |line: u32| stack(&[&format!("w (/r/src/a.mts:{line}:3)")]);
+    let runtime = stack(&["x (node:internal/x:1:1)"]);
+    let hook = vec![
+        // allowed by the annotation at line 9
+        rec(json!({ "op": "writeFile", "target": "/tmp-x/out/a", "stack": own(10) })),
+        // ignored by the policy
+        rec(json!({ "op": "writeFile", "target": "/dev/null", "stack": own(40) })),
+        // a connection inside fetch: judged by the fetch call
+        rec(json!({ "kind": "net", "op": "connect", "target": "1.2.3.4:443", "stack": runtime, "via": { "op": "fetch", "stack": own(20) } })),
+        // runtime frames only, below an earlier write: its follow-up
+        rec(json!({ "op": "mkdir", "target": "/tmp-x/out/d", "stack": own(10) })),
+        rec(json!({ "op": "unlink", "target": "/tmp-x/out/d/x", "stack": runtime })),
+        // runtime frames only, allowed by allow.runtime
+        rec(json!({ "kind": "exec", "op": "spawn", "target": "/usr/bin/node", "stack": runtime })),
+        // an allowed dependency, called from an annotated line
+        rec(
+            json!({ "kind": "net", "op": "connect", "target": "5.6.7.8:443", "stack": stack(&["c (/r/node_modules/undici/x.js:1:1)", "f (/r/src/a.mts:20:5)"]) }),
+        ),
+        // the test code
+        rec(json!({ "op": "writeFile", "target": "/tmp-x/t", "stack": stack(&["t (/r/test/a.test.mts:3:1)"]) })),
+    ];
+    let v = check(&config(), hook, None);
+    assert!(!v.findings.iter().any(|f| f.fail), "{:?}", v.findings);
+    let mut bases: Vec<&str> = v.captures.iter().map(|c| c.basis.as_str()).collect();
+    bases.sort();
+    bases.dedup();
+    assert_eq!(
+        bases,
+        [
+            "a connection inside fetch (judged by that call)",
+            "allow.dependencies.undici + annotation src/a.mts:19",
+            "allow.runtime",
+            "allow.tests",
+            "annotation src/a.mts:9",
+            "follow-up of an earlier operation (rm -r, ...)",
+            "ignore",
+        ]
+    );
+    let ja: Vec<String> = [
+        "a connection inside fetch (judged by that call)",
+        "allow.dependencies.undici + annotation src/a.mts:19",
+        "annotation src/a.mts:9",
+        "follow-up of an earlier operation (rm -r, ...)",
+        "allow.runtime (strace only)",
+        "allow.tests",
+    ]
+    .iter()
+    .map(|b| basis_text(b, Lang::Ja))
+    .collect();
+    assert_eq!(
+        ja,
+        [
+            "fetch の中の接続(fetch の呼び出しで判定)",
+            "allow.dependencies.undici + 注釈 src/a.mts:19",
+            "注釈 src/a.mts:9",
+            "前の操作の続き(rm -r など)",
+            "allow.runtime(strace のみ)",
+            "allow.tests",
+        ]
+    );
+    assert_eq!(basis_text("annotation src/a.mts:9", Lang::En), "annotation src/a.mts:9");
+}
+
+/// The coverage floors (lines, functions, branches) and malformed exclusions are failures; a coverage above them is not
+#[test]
+fn coverage_below_the_floors_and_malformed_exclusions_fail() {
+    use pawtrail::coverage::{Counts, FileCoverage, Problem};
+    let file = |problems: Vec<Problem>| FileCoverage {
+        file: "/r/src/a.mts".into(),
+        lines: 10,
+        covered: 8,
+        uncovered: vec![3, 4],
+        executable: (1..=10).collect(),
+        not_loaded: false,
+        ignored: vec![],
+        problems,
+        functions: Counts { total: 4, covered: 3 },
+        branches: Counts { total: 10, covered: 5 },
+        missed: vec![],
+    };
+    let run = |lines: f64, functions: f64, branches: f64, cov: &[FileCoverage]| -> Vec<String> {
+        let mut c = config();
+        c.coverage = CoverageMin { lines: Some(lines), functions: Some(functions), branches: Some(branches) };
+        let (lint, vars) = (lint(), vars());
+        let v = verify(&VerifyInput {
+            config: &c,
+            lint: &lint,
+            hook: vec![rec(json!({ "kind": "start" }))],
+            strace: None,
+            vars: &vars,
+            own_paths: vec![],
+            exit_code: Some(0),
+            coverage: Some(cov),
+            missing: vec![],
+            symbolize: None,
+        })
+        .unwrap();
+        v.findings.iter().filter(|f| f.fail).map(|f| format!("{} {}", f.rule, f.detail.as_deref().unwrap_or(""))).collect()
+    };
+    assert_eq!(
+        run(90.0, 80.0, 60.0, &[file(vec![])]),
+        ["coverage-below functions 75.0% < 80%", "coverage-below branches 50.0% < 60%", "coverage-below lines 80.0% < 90%"]
+    );
+    assert!(run(80.0, 75.0, 50.0, &[file(vec![])]).is_empty());
+    let bad = Problem { line: 7, message: "coverage: ignore needs a reason (after \" -- \")".into() };
+    assert_eq!(run(0.0, 0.0, 0.0, &[file(vec![bad])]), ["coverage-ignore-invalid coverage: ignore needs a reason (after \" -- \")"]);
+}
+
+/// Two missing records are two findings, each with what is missing
+#[test]
+fn each_missing_record_is_a_finding_of_its_own() {
+    let (c, lint, vars) = (config(), lint(), vars());
+    let v = verify(&VerifyInput {
+        config: &c,
+        lint: &lint,
+        hook: vec![],
+        strace: None,
+        vars: &vars,
+        own_paths: vec![],
+        exit_code: None,
+        coverage: None,
+        missing: vec!["exit-code: missing".into(), "strace.log: missing".into()],
+        symbolize: None,
+    })
+    .unwrap();
+    let missing: Vec<&str> = v.findings.iter().filter(|f| f.rule == "records-missing").filter_map(|f| f.detail.as_deref()).collect();
+    assert_eq!(missing, ["exit-code: missing", "strace.log: missing"]);
 }

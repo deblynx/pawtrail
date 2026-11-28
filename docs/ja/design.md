@@ -31,7 +31,7 @@ fs.renameSync(tmp, dest);
 
 lint は次を失敗にします。
 
-- 注釈の無い sink(`node:fs` の書き込み系、`node:child_process`・`node:net`・`node:tls`・`node:http(s)`・`node:worker_threads`、`fetch`・`undici`)
+- 注釈の無い sink(`node:fs` の書き込み系、`node:child_process`・`node:net`・`node:tls`・`node:http(s)`・`node:dgram`・`node:worker_threads`、`fetch`・`undici`)
 - 理由の無い注釈、対応する sink が無い注釈(古い許可を残さないため)
 - 注釈の無い抜け道(`dynamic`)
 
@@ -47,7 +47,7 @@ lint は次を失敗にします。
 |---|---|---|
 | サンドボックス | 止める | ネットワーク: `bwrap --unshare-net`(ループバックだけ残る。ループバックのモックサーバーは使える)。ファイル: `bwrap` でルートを読み取り専用にし、書けるのは指定したディレクトリだけ |
 | strace | 記録する(取りこぼしの検出) | `strace -f` でプロセス木の syscall(ファイルの作成・削除、接続、`execve`、`clone`)を全部記録する。サンドボックスの外から、別の PID 名前空間にいるテストのプロセスを追跡するので、テストのコードは記録を書き換えられない |
-| JS フック | 記録する(原因の特定) | `NODE_OPTIONS=--import=<hook>` で `fs`・`net`・`tls`・`child_process`・`worker_threads`・`fetch` を包み、宛先・スタック・パッケージ・テスト名を記録する |
+| JS フック | 記録する(原因の特定) | `NODE_OPTIONS=--import=<hook>` で `fs`・`net`・`tls`・`dgram`・`child_process`・`worker_threads`・`fetch` を包み、宛先・スタック・パッケージ・テスト名を記録する |
 
 - JS フックは、スタックから「最初に出てくる自分のコードの行」と「`node_modules/<pkg>/` のパッケージ名」を取り出します。テスト名は `node:test` の `test` を包んで `AsyncLocalStorage` で持ち回ります。
 - **JS フックは迂回できます**(`process.binding`、ネイティブアドオン、環境変数を空にした子プロセス)。そのため strace とも突き合わせ、「strace にだけ出る操作」を失敗にします。

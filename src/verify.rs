@@ -453,8 +453,10 @@ impl State {
 
     fn report_call(&mut self, f: Finding, target: Option<&str>, test: Option<&str>, params: Option<String>) {
         let o = |s: &Option<String>| s.clone().unwrap_or_default();
+        // The detail is part of what a finding is: coverage below two floors, or two missing records, are two findings
         let key = [
             f.rule.to_string(),
+            o(&f.detail),
             o(&f.kind),
             o(&f.op),
             o(&f.site),

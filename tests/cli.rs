@@ -230,3 +230,55 @@ fn lint_json_lists_sinks_and_annotations() {
     assert_eq!(v["sinks"].as_array().unwrap().len(), 2);
     assert_eq!(v["issues"][0]["line"], 12);
 }
+
+/// Mistakes in pawtrail.json are errors that name the field, not silently ignored settings
+#[test]
+fn mistakes_in_pawtrail_json_are_reported() {
+    let cases = [
+        ("[]", "must be an object"),
+        (r#"{"command": ["true"], "colour": 1}"#, "unknown field \"colour\""),
+        (r#"{"sources": ["src"]}"#, "command is required"),
+        (r#"{"command": "true"}"#, "command must be an array of strings"),
+        (r#"{"command": ["true"], "sources": [1]}"#, "sources must be an array of strings"),
+        (r#"{"command": ["true"], "allow": []}"#, "allow must be an object"),
+        (r#"{"command": ["true"], "allow": {"other": {}}}"#, "unknown field \"allow.other\""),
+        (r#"{"command": ["true"], "allow": {"tests": {"fs.read": []}}}"#, "allow.tests: unknown kind \"fs.read\""),
+        (r#"{"command": ["true"], "allow": {"dependencies": {"x": {"net": "*"}}}}"#, "allow.dependencies.x.net must be an array of strings"),
+        (r#"{"command": ["true"], "env": {"A": 1}}"#, "env.A must be a string"),
+        (r#"{"command": ["true"], "coverage": {"lines": 101}}"#, "coverage must be"),
+        (r#"{"command": ["true"], "coverage": {"statements": 50}}"#, "coverage must be"),
+        (r#"{"command": ["true"], "coverage": 90}"#, "coverage must be"),
+        ("{ broken", "pawtrail.json: "),
+    ];
+    for (text, want) in cases {
+        let dir = TempDir::new("pawtrail-config-");
+        std::fs::write(dir.path("pawtrail.json"), text).unwrap();
+        let err = pawtrail::config::load_config(&dir.0).map(|_| ()).unwrap_err().to_string();
+        assert!(err.contains(want), "{text}: {err}");
+    }
+    let dir = TempDir::new("pawtrail-config-");
+    assert!(pawtrail::config::load_config(&dir.0).is_err(), "no pawtrail.json");
+    std::fs::write(dir.path("pawtrail.json"), r#"{"command": ["true"], "coverage": {"lines": 90, "functions": 80, "branches": 70}}"#).unwrap();
+    let c = pawtrail::config::load_config(&dir.0).unwrap();
+    assert_eq!((c.coverage.lines, c.coverage.functions, c.coverage.branches), (Some(90.0), Some(80.0), Some(70.0)));
+}
+
+/// The records must not be inside a directory the tests can write: run refuses before starting anything (the writable
+/// directory is created first, as it would be for the run)
+#[test]
+fn the_output_directory_must_not_be_inside_a_writable_directory() {
+    let dir = TempDir::new("pawtrail-writable-");
+    let writable = dir.path("w");
+    std::fs::write(dir.path("pawtrail.json"), format!(r#"{{"command": ["true"], "writable": ["{writable}"]}}"#)).unwrap();
+    let config = pawtrail::config::load_config(&dir.0).unwrap();
+    let p = run_paths(&format!("{writable}/out"));
+    let vars = pawtrail::verify::default_vars(&config, &p.tmp, &p.coverage).unwrap();
+    let err = pawtrail::run::run_sandboxed(&config, &p, &vars.map, false).unwrap_err().to_string();
+    if err.contains("is not installed") {
+        assert!(std::env::var("PAWTRAIL_REQUIRE_SANDBOX").is_err(), "{err}");
+        eprintln!("skipped: needs bwrap and strace");
+        return;
+    }
+    assert!(err.contains("is inside the writable directory"), "{err}");
+    assert!(std::path::Path::new(&writable).is_dir(), "the writable directory is created");
+}

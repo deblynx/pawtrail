@@ -114,5 +114,6 @@ pawtrail 自身のコードの外部操作にも `pawtrail` 注釈が要りま�
 
 ## pawtrail 自身のカバレッジ
 
-- **Rust**: CI の `coverage` ジョブが、テスト(サンドボックスを使うものを含む)を走らせながら cargo-llvm-cov で Rust のコードのカバレッジを測り、ジョブの Summary に出します。手元では `cargo llvm-cov --release`(`cargo install cargo-llvm-cov` と `rustup component add llvm-tools-preview` が要る)。
+- **Rust**: CI の `coverage` ジョブが、テスト(サンドボックスを使うものを含む)を走らせながら cargo-llvm-cov で Rust のコードのカバレッジを測り、ジョブの Summary に出し、下限(行 93%、関数 91%。設けたときは 94.5% と 93.3%)を下回ると失敗にします。手元では `cargo llvm-cov --release`(`cargo install cargo-llvm-cov` と `rustup component add llvm-tools-preview` が要る)。
+- **Rust の分岐**: `branch-coverage` ジョブが nightly の Rust(`cargo +nightly llvm-cov --branch`)で、参考値として測ります(追加したときは 79.4%)。数えるのは `if`・`while`・`&&`・`||` の条件で、`match` の腕は数えません。行とリージョンの数え方は安定版のジョブと違います。
 - **自己監査のカバレッジ**(そのレポートと PR コメントに出るもの)は、`assets/` の JavaScript の V8 カバレッジだけです。pawtrail は、監査するツールの Rust のカバレッジをまだ測りません。`assets/report/report.js` はブラウザで動き、テストでは実行されないので、この数字は低く出ます。pawtrail のカバレッジではありません。

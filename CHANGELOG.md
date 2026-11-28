@@ -4,4 +4,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
-- First public version (0.1.0, not yet released): `lint`, `run` and `verify` for Node.js tools and Rust tools on Linux, the HTML, Markdown and JSON reports in English or Japanese (`--lang`, `PAWTRAIL_LANG`), the self-audit in CI, and the coverage of the Rust code in CI (cargo-llvm-cov).
+- First public version (0.1.0, not yet released): `lint`, `run` and `verify` for Node.js tools and Rust tools on Linux, the HTML, Markdown and JSON reports in English or Japanese (`--lang`, `PAWTRAIL_LANG`), the self-audit in CI, and the coverage of the Rust code in CI (cargo-llvm-cov, with floors; branches on nightly).
+- Fixed: findings of the same rule with different details (coverage below two floors, two missing records) were merged into one, and only the first detail was reported.
+- Fixed: UDP was not recorded. strace now records `sendmsg` and `sendmmsg` (a send outside the network is reported as an attempt the sandbox denied), and the JS hook records `dgram` connects and sends, judged by the annotation of the socket's `createSocket`.
+- Fixed: the crate of a git dependency was taken to be its revision, so `allow.dependencies.<crate>` could not allow it.

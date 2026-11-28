@@ -31,7 +31,7 @@ fs.renameSync(tmp, dest);
 
 The lint fails on:
 
-- a sink without an annotation (the writing functions of `node:fs`, `node:child_process`, `node:net`, `node:tls`, `node:http(s)`, `node:worker_threads`, `fetch`, `undici`);
+- a sink without an annotation (the writing functions of `node:fs`, `node:child_process`, `node:net`, `node:tls`, `node:http(s)`, `node:dgram`, `node:worker_threads`, `fetch`, `undici`);
 - an annotation without a reason, or without a sink (so that old allowances do not stay behind);
 - a loophole (`dynamic`) without an annotation.
 
@@ -47,7 +47,7 @@ Layers, from the outside in:
 |---|---|---|
 | Sandbox | Stops | Network: `bwrap --unshare-net` (only the loopback is left; mock servers on the loopback work). Files: `bwrap` makes the root read-only, and only the given directories are writable |
 | strace | Records (catches what the hook misses) | `strace -f` records the syscalls of the whole process tree (creating and deleting files, connections, `execve`, `clone`). It traces the tests' processes from outside the sandbox, which lives in another PID namespace, so the test code cannot change the record |
-| JS hook | Records (finds the cause) | `NODE_OPTIONS=--import=<hook>` wraps `fs`, `net`, `tls`, `child_process`, `worker_threads` and `fetch`, and records the target, the stack, the package and the test name |
+| JS hook | Records (finds the cause) | `NODE_OPTIONS=--import=<hook>` wraps `fs`, `net`, `tls`, `dgram`, `child_process`, `worker_threads` and `fetch`, and records the target, the stack, the package and the test name |
 
 - From the stack, the JS hook takes "the first line of your own code" and "the package name of `node_modules/<pkg>/`". The test name comes from wrapping `test` of `node:test`, carried with `AsyncLocalStorage`.
 - **The JS hook can be bypassed** (`process.binding`, native addons, child processes with an empty environment). So its records are compared with strace's, and "operations only strace saw" are failures.
