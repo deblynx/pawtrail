@@ -2,37 +2,35 @@
 
 English | [日本語](README.ja.md)
 
-pawtrail runs a tool's tests in a sandbox, records every external operation they cause (file writes, network connections, started processes), and checks the records against `pawtrail` annotations in the tool's source. It works on Node.js and Rust tools, on Linux. For the design and the reasoning behind it, see [docs/design.md](docs/design.md).
+pawtrail runs a tool's tests in a sandbox, records every external operation they cause (file writes, network connections, started processes), and checks the records against `pawtrail` annotations in the tool's source. It works on Node.js and Rust tools, on Linux. For the design and the reasoning behind it, see [docs/design.md](docs/design.md); for how the code is put together, [docs/architecture.md](docs/architecture.md).
 
 ```console
 $ pawtrail run tests/fixtures/good
 lint: 1 file(s), 1 sink(s), 1 annotation(s), 0 problem(s)
   (the output of the tests)
-# pawtrail の結果
+# pawtrail results
 
-**失敗はありません**
+**No failures**
 
-- 記録: JS フック 2 件、strace 3 件(プロセス 2、うち JS フックあり 1)
-- sink 1 か所、実行時に確かめられる注釈 1 件のうち、テストで通ったもの 1 件
-- 行カバレッジ(全プロセス): 100.0%(4 / 4 行)
-- 関数: 100.0%(1 / 1)、分岐: -(0 / 0)
+- Records: 2 from the JS hook, 3 from strace (2 processes, 1 of them with the JS hook)
+- Sinks: 1; annotations a run can confirm: 1, reached by the tests: 1
+- Line coverage (all processes): 100.0% (4 / 4 lines)
+- Functions: 100.0% (1 / 1), branches: - (0 / 0)
 ```
-
-> **The reports and the terminal output are in Japanese for now.** The example above says: no failures; 2 records from the JS hook and 3 from strace (2 processes, 1 of them with the hook); 1 sink, and of the 1 annotation that a run can confirm, 1 was reached by a test; line coverage over all processes 100% (4 of 4 lines); functions 100% (1 of 1), branches none. This README gives the English meaning of each label next to the Japanese one.
 
 When something is not allowed, pawtrail reports every operation with where it came from (file:line), the package, the process and the test name, and exits with 1, even though every test passed.
 
 ```
 $ pawtrail run tests/fixtures/bad
-| 判定 | 種類 | 操作 | 宛先 | 発生箇所 | パッケージ | プロセス | テスト | 回数 |
-| 注釈の無い場所から発生 | fs.write | writeFile | {home}/.pawtrail-fixture-leak | src/app.mts:12 |  |  | does something sneaky | 1 |
-| 注釈の無い場所から発生 | net | fetch | 192.0.2.1:80 | src/app.mts:15 |  |  | does something sneaky | 1 |
-| 宛先が注釈のパターン外 | fs.write | writeFile | {tmp}/bad-5ft6uN/a.txt | src/app.mts:7 |  |  | saves into a temporary directory | 1 |
-| サンドボックスが拒否した試み (EROFS) | fs.write | openat | {home}/.pawtrail-fixture-leak | src/app.mts:12 |  | node test/check.mts | does something sneaky | 1 |
-| サンドボックスが拒否した試み (ENETUNREACH) | net | connect | 192.0.2.1:80 | src/app.mts:15 |  | node test/check.mts | does something sneaky | 1 |
+| Verdict | Kind | Operation | Target | Origin | Package | Process | Test | Count |
+| From a place with no annotation | fs.write | writeFile | {home}/.pawtrail-fixture-leak | src/app.mts:12 |  |  | does something sneaky | 1 |
+| From a place with no annotation | net | fetch | 192.0.2.1:80 | src/app.mts:15 |  |  | does something sneaky | 1 |
+| Target outside the annotation's patterns | fs.write | writeFile | {tmp}/bad-6ENotu/a.txt | src/app.mts:7 |  |  | saves into a temporary directory | 1 |
+| An attempt the sandbox denied (EROFS) | fs.write | openat | {home}/.pawtrail-fixture-leak | src/app.mts:12 |  | node test/check.mts | does something sneaky | 1 |
+| An attempt the sandbox denied (ENETUNREACH) | net | connect | 192.0.2.1:80 | src/app.mts:15 |  | node test/check.mts | does something sneaky | 1 |
 ```
 
-(Columns: verdict, kind, operation, target, origin, package, process, test, count. The verdicts: "from a place with no annotation", "target outside the annotation's patterns", "an attempt the sandbox denied".)
+The reports and this output are in English by default; `--lang ja` gives them in Japanese.
 
 Both are in this repository under `tests/fixtures/`; see [Example: the fixtures](#example-the-fixtures).
 
@@ -52,40 +50,40 @@ The comment is written by a job of its own, separate from the job that runs the 
 
 | Tab | What it shows |
 |---|---|
-| 判定 (verdicts) | The failures, and the annotations the records could not confirm. A click on a failure opens all its calls |
-| 観測された外部操作 (observed operations) | Every operation, allowed or not, with the verdict and the reason. Filters: verdict, part (the tool / the test code), kind, record (JS / strace), reason. Targets and test names show up to 3 examples ("and N more"); a click on the row or ▸ opens all calls (counted by target, test and arguments, up to 1000 per row). Sorting and opening are buttons, so the keyboard works (Tab, Enter, Space) |
-| 除外 (exclusions) | What the lines excluded from coverage actually do (the code), the reason for the exclusion, and the classification. Filters: classification, file, reason for the classification |
-| カバレッジ (coverage) | Lines, functions and branches per file, and the code that never ran. Choosing a file shows its source with reached / not reached / excluded, and the external operations and annotations over it ("要点だけ表示" narrows it to what is around them) |
+| Verdicts | The failures, and the annotations the records could not confirm. A click on a failure opens all its calls |
+| Observed operations | Every operation, allowed or not, with the verdict and the reason. Filters: verdict, part (the tool / the test code), kind, record (JS / strace), reason. Targets and test names show up to 3 examples ("and N more"); a click on the row or ▸ opens all calls (counted by target, test and arguments, up to 1000 per row). Sorting and opening are buttons, so the keyboard works (Tab, Enter, Space) |
+| Exclusions | What the lines excluded from coverage actually do (the code), the reason for the exclusion, and the classification. Filters: classification, file, reason for the classification |
+| Coverage | Lines, functions and branches per file, and the code that never ran. Choosing a file shows its source with reached / not reached / excluded, and the external operations and annotations over it ("Only what matters" narrows it to what is around them) |
 
 `report.md` is the same in text, in four parts:
 
-1. **Failures** (失敗): per verdict, with the origin, package, process, test name and count. One failure is enough for exit code 1.
-2. **Annotations the records could not confirm** (記録で確かめられなかった注釈): the ones no test reached (candidates for new tests), and the ones whose line ran but which the hook did not see (in a process without the hook, for example).
-3. **Coverage** (カバレッジ): the coverage of all processes (child processes and workers included) merged. Per file: the share of lines, functions and branches, the sinks not reached, and the lines not reached. Then **the code that never ran** (通らなかった処理): functions never called and branches never taken (if/else, ?:, the right side of && || ??, catch, ...), with the location and the first line of the code (only the outermost ones). Last, the excluded lines and their reasons.
+1. **Failures**: per verdict, with the origin, package, process, test name and count. One failure is enough for exit code 1.
+2. **Annotations the records could not confirm**: the ones no test reached (candidates for new tests), and the ones whose line ran but which the hook did not see (in a process without the hook, for example).
+3. **Coverage**: the coverage of all processes (child processes and workers included) merged. Per file: the share of lines, functions and branches, the sinks not reached, and the lines not reached. Then **the code that never ran**: functions never called and branches never taken (if/else, ?:, the right side of && || ??, catch, ...), with the location and the first line of the code (only the outermost ones). Last, the excluded lines and their reasons.
    The code that never ran and the excluded lines get a **classification** by generic static rules that look only at the shape of the code (`src/classify.rs`, the first rule that matches wins):
 
    | Classification | Rule |
    |---|---|
-   | 高 (high) | contains a sink or a loophole (eval, vm, ...) |
-   | 要確認 (check) | contains a call (outside a throw), a change to outer state (`this.x =`, `obj.k =`, `delete`), a loop, `await`, or `new` (other than of an Error) |
-   | 低 (low) | anything else: returns a value (`return undefined`, `? 'a' : 'b'`, `?? 0`), only controls flow (`break`, `continue`, `return`), only throws, only local variables, empty |
+   | high | contains a sink or a loophole (eval, vm, ...) |
+   | check | contains a call (outside a throw), a change to outer state (`this.x =`, `obj.k =`, `delete`), a loop, `await`, or `new` (other than of an Error) |
+   | low | anything else: returns a value (`return undefined`, `? 'a' : 'b'`, `?? 0`), only controls flow (`break`, `continue`, `return`), only throws, only local variables, empty |
 
    The code that never ran is sorted from "high". Review "high" and "check" first.
-4. **Every capture** (全キャプチャ一覧): every recorded external operation, allowed ones included, next to the **reason** it was allowed. Split into "the tool" (ツール本体) and "the test code" (テストコード; per file, folded).
+4. **Every capture**: every recorded external operation, allowed ones included, next to the **reason** it was allowed. Split into "the tool" and "the test code" (per file, folded).
 
 | Column | Meaning |
 |---|---|
-| verdict, reason (判定・根拠) | For `許可` (allowed): the annotation that allowed it (`注釈 src/safefs.mts:56`) or the setting (`allow.tests`, `allow.dependencies.undici`, `allow.runtime`, `allow.unhooked`, `ignore`). For a failure: the verdict |
-| record (記録) | `JS` (recorded by the JS hook, with a stack) or `strace` (the syscall only) |
-| origin (発生箇所) | The line of your code. For a process without the JS hook, the line of the code that started it (`起動元 …`, "started by") |
-| count, strace (回数・strace) | How many times it was recorded, and for how many of the JS calls strace also saw the syscall behind it (a `mkdir -p` of a directory that already existed, and `dlopen`, do not show up in strace) |
+| Verdict, Reason | For `allowed`: the annotation that allowed it (`annotation src/safefs.mts:56`) or the setting (`allow.tests`, `allow.dependencies.undici`, `allow.runtime`, `allow.unhooked`, `ignore`). For a failure: the verdict |
+| Record | `JS` (recorded by the JS hook, with a stack) or `strace` (the syscall only) |
+| Origin | The line of your code. For a process without the JS hook, the line of the code that started it (`started by …`) |
+| Count, strace | How many times it was recorded, and for how many of the JS calls strace also saw the syscall behind it (a `mkdir -p` of a directory that already existed, and `dlopen`, do not show up in strace) |
 
 In `tests/fixtures/good`, "the tool" has two rows:
 
 ```
-| 判定 | 根拠 | 記録 | 種類 | 操作 | 宛先(例) | 発生箇所 | パッケージ | プロセス | テスト(例) | 回数 | strace |
-| 許可 | 注釈 src/app.mts:5 | JS | fs.write | writeFile | {tmp}/good-LCCXiY/a.txt | src/app.mts:6 |  |  | saves into a temporary directory | 1 | 1 |
-| 許可 | allow.unhooked | strace | exec | execve | /usr/bin/node |  |  | node test/check.mts |  | 1 |  |
+| Verdict | Reason | Record | Kind | Operation | Target (examples) | Origin | Package | Process | Test (examples) | Count | strace |
+| allowed | annotation src/app.mts:5 | JS | fs.write | writeFile | {tmp}/good-JiXM8s/a.txt | src/app.mts:6 |  |  | saves into a temporary directory | 1 | 1 |
+| allowed | allow.unhooked | strace | exec | execve | /usr/bin/node |  |  | node test/check.mts |  | 1 |  |
 ```
 
 Review in this order:
@@ -119,6 +117,8 @@ cargo build --release   # target/release/pawtrail (one binary; the recording hoo
 | `verify [dir] [--out <dir>]` | Checks the records of the last `run` again (after a change to the settings or the annotations) |
 
 `dir` is the directory of `pawtrail.json` (by default the current directory). The records and the reports (`report.html`, `report.md`, `report.json`, `comment.md`) go to `--out` (by default `<dir>/.pawtrail/`). `--report <dir>` writes only the reports there. `lint --json` prints the sinks, annotations and problems as JSON.
+
+`--lang <en|ja>` sets the language of the reports and of the terminal output: English (the default) or Japanese. `PAWTRAIL_LANG=ja` does the same (`--lang` wins). `report.json` keeps identifiers and English in either language.
 
 ## pawtrail annotations
 
@@ -165,22 +165,23 @@ The parent process of `node --test` (the test runner) does not get the recording
 
 ## Verdicts
 
-| Verdict (as reported) | Failure? | Meaning |
+| Verdict | Failure? | Meaning |
 |---|---|---|
-| 注釈の無い場所から発生 (from a place with no annotation) | failure | An external operation came from a line of your code without an annotation |
-| 宛先が注釈のパターン外 (target outside the annotation's patterns) | failure | There is an annotation, but the target does not match its patterns |
-| テストコードからの操作が allow.tests の外 (test code outside allow.tests) | failure | |
-| 依存パッケージがポリシー外の操作をした (dependency outside its policy) | failure | The first frame is in `node_modules/<pkg>`, and `allow.dependencies` does not allow it |
-| ランタイム内部からの操作が allow.runtime の外 (runtime outside allow.runtime) | failure | No JS frame on the stack (follow-ups such as the deletions of the children of an `rm -r` excepted) |
-| strace にだけ出る操作 (seen only by strace) | failure | In a process with the JS hook, a syscall the hook's records do not explain (the hook was bypassed) |
-| JS フックの無いプロセスの操作が allow.unhooked の外 (unhooked process outside allow.unhooked) | failure | A child process started with an empty environment, for example. The line of the code that started it is shown as "started by" (起動元) |
-| サンドボックスが拒否した試み (an attempt the sandbox denied) | failure | `EROFS`, `EACCES`, `EPERM` (writes), `ENETUNREACH` and the like (connections) |
-| 実行の記録が無い・壊れている (no or broken records of the run) | failure | strace's record or the exit status is missing, or the test command did not start. Nothing was audited, so this is never "no failures" |
-| テストのコマンドが失敗した (the test command failed) | failure | |
-| カバレッジを測れなかった (coverage could not be measured) | failure | `coverage` has floors, but no file of `sources` got coverage (Node.js did not run, a Rust-only tool, broken coverage files, or only other scripts' coverage) |
-| カバレッジが coverage の下限未満 (coverage below the floor) | failure | Only when `lines`, `functions` or `branches` is set in `coverage` |
-| テストで一度も通らなかった sink (a sink no test reached) | reported only | The annotation shows up neither in the records nor in the line coverage. `dynamic` is judged by line coverage only |
-| 行は通ったが記録フックでは見ていない (line ran, the hook did not see it) | reported only | An operation in a process without the hook, for example |
+| From a place with no annotation | failure | An external operation came from a line of your code without an annotation |
+| Target outside the annotation's patterns | failure | There is an annotation, but the target does not match its patterns |
+| Test code outside allow.tests | failure | |
+| A dependency outside its policy | failure | The first frame is in `node_modules/<pkg>`, and `allow.dependencies` does not allow it |
+| The runtime outside allow.runtime | failure | No JS frame on the stack (follow-ups such as the deletions of the children of an `rm -r` excepted) |
+| Seen only by strace | failure | In a process with the JS hook, a syscall the hook's records do not explain (the hook was bypassed) |
+| A process without the JS hook outside allow.unhooked | failure | A child process started with an empty environment, for example. The line of the code that started it is shown as "started by" |
+| An attempt the sandbox denied | failure | `EROFS`, `EACCES`, `EPERM` (writes), `ENETUNREACH` and the like (connections) |
+| No or broken records of the run | failure | strace's record or the exit status is missing, or the test command did not start. Nothing was audited, so this is never "no failures" |
+| The test command failed | failure | |
+| Coverage has floors but could not be measured | failure | `coverage` has floors, but no file of `sources` got coverage (Node.js did not run, a Rust-only tool, broken coverage files, or only other scripts' coverage) |
+| Coverage below the floor | failure | Only when `lines`, `functions` or `branches` is set in `coverage` |
+| A malformed coverage exclusion | failure | A `// coverage: ignore` without a reason (after ` -- `), or a `start` without a `stop` (or the reverse) |
+| A sink no test reached | reported only | The annotation shows up neither in the records nor in the line coverage. `dynamic` is judged by line coverage only |
+| The line ran, but the hook did not see it | reported only | An operation in a process without the hook, for example |
 
 ## How it works
 
@@ -226,6 +227,7 @@ cargo test --release --no-run && ./target/release/pawtrail run .
 - The tests that nest the sandbox (the two that actually audit the fixtures) skip themselves there: a process can have only one tracer, so strace cannot run under strace. The other tests (verification, lint, classification, reports, CLI, preparing a run) are audited.
 - Of the 21 annotations that a run can confirm, the tests reach 9 (writing the reports, preparing a run, deleting the previous temporary directory). The rest, such as starting the sandbox, are reached only by the tests that cannot be nested.
 - The test that checks that the JS hook hides secrets in arguments starts a Node.js with the hook directly (`{node}` in `allow.tests`). To the audit, that Node.js's operations look like those of a process without the hook (its hook writes its records outside the audit).
+- The coverage in the self-audit's report is of the JavaScript in `assets/` only (pawtrail does not measure the Rust coverage of the tools it audits yet). The coverage of pawtrail's Rust code is measured by the `coverage` job in CI, with cargo-llvm-cov.
 - With a deliberate write that slips past the lint (`File::options()`, into the temporary directory and into the home directory) put into `verify`, the audit failed with "from a place with no annotation" and "an attempt the sandbox denied", at the lines of `src/verify.rs`.
 
 ## Example: the fixtures
@@ -254,7 +256,7 @@ The reports are written to `tests/fixtures/<name>/.pawtrail/` (change it with `-
 
 ## Implementation and tests
 
-pawtrail is one Rust binary. It parses JavaScript and TypeScript with [oxc](https://oxc.rs/), and reads the sinks and the classification of code that never ran in the shape of the TypeScript compiler's syntax tree (`src/ast.rs`). The recording hook (`assets/hook.mjs`) and the report page (`assets/report/`) are embedded in the binary.
+pawtrail is one Rust binary (its modules, and what they write: [docs/architecture.md](docs/architecture.md)). It parses JavaScript and TypeScript with [oxc](https://oxc.rs/), and reads the sinks and the classification of code that never ran in the shape of the TypeScript compiler's syntax tree (`src/ast.rs`). The recording hook (`assets/hook.mjs`) and the report page (`assets/report/`) are embedded in the binary.
 
 It was first written in TypeScript, then ported to Rust with both implementations side by side, comparing their output on the same input until they agreed (the lint on more than 600 files, about 150,000 classifications, sandbox runs, and the records and the four reports of the audit of a real Node.js tool). The TypeScript implementation is kept as test input in [tests/corpus/](tests/corpus/README.md).
 

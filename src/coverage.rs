@@ -5,6 +5,7 @@
 //!   // coverage: ignore next [N] -- reason      the next N lines (default 1)
 //!   // coverage: ignore start -- reason  ...  // coverage: ignore stop
 
+use crate::lang::Lang;
 use crate::util::{file_url_to_path, is_js_space, js_trim};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -415,7 +416,7 @@ pub fn collect_coverage(dir: &str, files: &[String]) -> Vec<FileCoverage> {
 }
 
 /// "3-5, 9, 12-20"
-pub fn line_ranges(lines: &[usize], max: usize) -> String {
+pub fn line_ranges(lines: &[usize], max: usize, lang: Lang) -> String {
     let mut parts = vec![];
     let mut i = 0;
     while i < lines.len() {
@@ -427,7 +428,10 @@ pub fn line_ranges(lines: &[usize], max: usize) -> String {
         i = j + 1;
     }
     if parts.len() > max {
-        format!("{}, …(ほか {} 箇所)", parts[..max].join(", "), parts.len() - max)
+        match lang {
+            Lang::En => format!("{}, … ({} more)", parts[..max].join(", "), parts.len() - max),
+            Lang::Ja => format!("{}, …(ほか {} 箇所)", parts[..max].join(", "), parts.len() - max),
+        }
     } else {
         parts.join(", ")
     }

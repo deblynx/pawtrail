@@ -1,10 +1,11 @@
-//! The command line: pawtrail <lint|run|verify> [dir] [--out <dir>] [--report <dir>]
+//! The command line: pawtrail <lint|run|verify> [dir] [--out <dir>] [--report <dir>] [--lang <en|ja>]
 
+use crate::lang::Lang;
 use crate::{classify, config, coverage, lint, patterns, report, run, util, verify};
 use anyhow::{bail, Result};
 use std::collections::HashMap;
 
-const USAGE: &str = "usage: pawtrail <lint|run|verify> [dir] [--out <dir>] [--report <dir>]
+const USAGE: &str = "usage: pawtrail <lint|run|verify> [dir] [--out <dir>] [--report <dir>] [--lang <en|ja>]
 
   lint    check the pawtrail annotations of the sources (no sandbox)
   run     lint, run the tests in the sandbox while recording, then verify
@@ -13,7 +14,21 @@ const USAGE: &str = "usage: pawtrail <lint|run|verify> [dir] [--out <dir>] [--re
 dir is the directory with pawtrail.json (default: the current directory).
 --out is where the records and the report go (default: <dir>/.pawtrail).
 --report writes the report files there instead of --out.
+--lang is the language of the reports and of this output: en (the default) or ja.
+  PAWTRAIL_LANG sets it too; --lang wins.
 lint --json prints the sinks, annotations and problems as JSON.";
+
+/// The language: --lang, else PAWTRAIL_LANG, else English
+fn choose_lang(arg: Option<&str>) -> Result<Lang> {
+    let env = std::env::var("PAWTRAIL_LANG").ok().filter(|v| !v.is_empty());
+    match arg.map(|a| (a, "--lang")).or(env.as_deref().map(|e| (e, "PAWTRAIL_LANG"))) {
+        None => Ok(Lang::En),
+        Some((v, from)) => match Lang::parse(v) {
+            Some(l) => Ok(l),
+            None => bail!("{from}: unknown language {v} (en or ja)\n\n{USAGE}"),
+        },
+    }
+}
 
 fn print_lint(r: &lint::LintResult, root: &str) {
     for i in &r.issues {
@@ -51,6 +66,7 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
     let mut out: Option<String> = None;
     let mut report_dir: Option<String> = None;
     let mut json = false;
+    let mut lang_arg: Option<String> = None;
     let mut rest: Vec<String> = vec![];
     let mut i = 1;
     while i < argv.len() {
@@ -66,6 +82,12 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
                 report_dir = Some(v);
             }
             i += 1;
+        } else if a == "--lang" {
+            let Some(v) = argv.get(i + 1).cloned() else {
+                bail!("--lang needs en or ja\n\n{USAGE}");
+            };
+            lang_arg = Some(v);
+            i += 1;
         } else if a == "--json" {
             json = true;
         } else if a.starts_with('-') {
@@ -79,6 +101,7 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
     if !["lint", "run", "verify"].contains(&cmd.as_str()) {
         bail!("unknown command {cmd}\n\n{USAGE}");
     }
+    let lang = choose_lang(lang_arg.as_deref())?;
     let config = config::load_config(&dir)?;
     let out_dir = verify::canon(&util::resolve(&[out.as_deref().unwrap_or(&util::join(&[&config.root, ".pawtrail"]))]));
     let mut p = run::run_paths(&out_dir);
@@ -152,7 +175,7 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
         symbolize: None,
     })?;
     let cov = coverage.as_deref();
-    let md = report::markdown(&v.findings, &v.summary, &v.captures, cov, Some(&l), &config.root);
+    let md = report::markdown(&v.findings, &v.summary, &v.captures, cov, Some(&l), &config.root, lang);
     write(&util::join(&[&rep, "report.md"]), &md)?;
     let rel_cov: Option<Vec<coverage::FileCoverage>> =
         coverage.as_ref().map(|c| c.iter().map(|f| coverage::FileCoverage { file: util::relative(&config.root, &f.file), ..f.clone() }).collect());
@@ -162,23 +185,23 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
         report_json.as_object_mut().unwrap().remove("coverage");
     }
     write(&util::join(&[&rep, "report.json"]), &(serde_json::to_string_pretty(&report_json)? + "\n"))?;
-    let comment = report::comment_markdown(&util::basename(&config.root), &config.root, &v.summary, &v.findings, &v.captures, cov);
+    let comment = report::comment_markdown(&util::basename(&config.root), &config.root, &v.summary, &v.findings, &v.captures, cov, lang);
     write(&util::join(&[&rep, "comment.md"]), &comment)?;
-    let data = report::html_data(&config.root, &v.summary, &v.findings, &v.captures, cov, &l, &report::iso_time(std::time::SystemTime::now()));
+    let data = report::html_data(&config.root, &v.summary, &v.findings, &v.captures, cov, &l, &report::iso_time(std::time::SystemTime::now()), lang);
     write(&util::join(&[&rep, "report.html"]), &report::render_html(&data))?;
     println!(
         "\n{}\nreport: {} (also report.md, report.json)",
-        report::markdown(&v.findings, &v.summary, &[], None, None, ""),
+        report::markdown(&v.findings, &v.summary, &[], None, None, "", lang),
         util::join(&[&rep, "report.html"])
     );
     // When the coverage is below the minimum, say where (the CI log is often all one has)
     if let Some(cov) = cov {
         if v.findings.iter().any(|f| f.rule == "coverage-below") {
-            println!("Not covered:");
+            println!("{}", lang.pick("Not covered:", "通らなかったところ:"));
             for c in cov {
                 let name = util::relative(&config.root, &c.file);
                 if !c.uncovered.is_empty() {
-                    println!("  {name}: lines {}", coverage::line_ranges(&c.uncovered, 1000));
+                    println!("  {name}: lines {}", coverage::line_ranges(&c.uncovered, 1000, lang));
                 }
                 for m in &c.missed {
                     println!("  {name}:{}:{}: {}{}: {}", m.line, m.col, m.kind, m.name.as_ref().map(|n| format!(" {n}")).unwrap_or_default(), m.code);

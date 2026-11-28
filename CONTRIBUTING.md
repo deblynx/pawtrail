@@ -15,9 +15,19 @@ cargo build --release --locked
 
 Without bubblewrap or strace, the tests that run the sandbox skip themselves, saying so. `PAWTRAIL_REQUIRE_SANDBOX=1` turns the skip into a failure; CI sets it.
 
+The coverage of the Rust code, as the `coverage` job in CI measures it:
+
+```bash
+cargo install cargo-llvm-cov --locked && rustup component add llvm-tools-preview   # once
+cargo llvm-cov --release --summary-only
+```
+
+[docs/architecture.md](docs/architecture.md) describes the modules, the files a run writes, and where to change what.
+
 ## Making a change
 
-- Code, comments, messages and tests are in English. The documentation is in English with a Japanese version (`README.ja.md`, `docs/ja/`): change both in the same pull request. The reports pawtrail writes are in Japanese for now.
+- Code, comments, messages and tests are in English. The documentation is in English with a Japanese version (`README.ja.md`, `docs/ja/`): change both in the same pull request.
+- The reports and the terminal output come in English (the default) and Japanese (`--lang ja`). A new text needs both: `Lang::pick` in Rust (`src/lang.rs`), `t(en, ja)` in the report page (`assets/report/report.js`). `report.json` holds identifiers and English only.
 - A change to behavior needs a test.
 - A new external operation in pawtrail's own code needs a `pawtrail` annotation with a reason: CI runs `pawtrail lint .` and the self-audit (`pawtrail run .`), and fails without one.
 - `tests/golden/` holds the results of the TypeScript implementation that pawtrail was ported from (`tests/corpus/README.md`). If a change to the lint or the classification is intended, rewrite them with `PAWTRAIL_UPDATE_GOLDEN=1 cargo test --release --test golden` and explain the difference in the pull request.

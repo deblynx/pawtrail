@@ -3,6 +3,7 @@
 
 use crate::config::{Allow, Config};
 use crate::coverage::FileCoverage;
+use crate::lang::Lang;
 use crate::lint::{Annotation, LintResult};
 use crate::patterns::{expand, matches_any, Vars};
 use crate::stack::{is_internal, package_of, parse_stack, Frame};
@@ -64,30 +65,62 @@ pub struct Call {
 /// The most distinct calls kept per row (the rest are only counted)
 pub const CALLS_LIMIT: usize = 1000;
 
-/// The rules, in the order of the report
-pub const RULES: [(&str, &str); 15] = [
-    ("unannotated", "注釈の無い場所から発生"),
-    ("outside-pattern", "宛先が注釈のパターン外"),
-    ("test-not-allowed", "テストコードからの操作が allow.tests の外"),
-    ("dependency-not-allowed", "依存パッケージがポリシー外の操作をした"),
-    ("runtime-not-allowed", "ランタイム内部からの操作が allow.runtime の外"),
-    ("strace-only", "strace にだけ出る操作(JS フックの迂回)"),
-    ("unhooked-not-allowed", "JS フックの無いプロセスの操作が allow.unhooked の外"),
-    ("sandbox-denied", "サンドボックスが拒否した試み"),
-    ("records-missing", "実行の記録が無い・壊れている(監査できない)"),
-    ("tests-failed", "テストのコマンドが失敗した"),
-    ("coverage-missing", "coverage の下限があるのにカバレッジを測れなかった"),
-    ("coverage-below", "カバレッジが coverage の下限未満"),
-    ("coverage-ignore-invalid", "カバレッジの除外の書き方が正しくない"),
-    ("uncovered", "テストで一度も通らなかった sink"),
-    ("executed-unrecorded", "行は通ったが記録フックでは見ていない(フックの無いプロセスなど)"),
+/// The rules, in the order of the report: the id, and the text in English and in Japanese
+pub const RULES: [(&str, &str, &str); 15] = [
+    ("unannotated", "From a place with no annotation", "注釈の無い場所から発生"),
+    ("outside-pattern", "Target outside the annotation's patterns", "宛先が注釈のパターン外"),
+    ("test-not-allowed", "Test code outside allow.tests", "テストコードからの操作が allow.tests の外"),
+    ("dependency-not-allowed", "A dependency outside its policy", "依存パッケージがポリシー外の操作をした"),
+    ("runtime-not-allowed", "The runtime outside allow.runtime", "ランタイム内部からの操作が allow.runtime の外"),
+    ("strace-only", "Seen only by strace (the JS hook was bypassed)", "strace にだけ出る操作(JS フックの迂回)"),
+    ("unhooked-not-allowed", "A process without the JS hook outside allow.unhooked", "JS フックの無いプロセスの操作が allow.unhooked の外"),
+    ("sandbox-denied", "An attempt the sandbox denied", "サンドボックスが拒否した試み"),
+    ("records-missing", "No or broken records of the run (nothing was audited)", "実行の記録が無い・壊れている(監査できない)"),
+    ("tests-failed", "The test command failed", "テストのコマンドが失敗した"),
+    ("coverage-missing", "Coverage has floors but could not be measured", "coverage の下限があるのにカバレッジを測れなかった"),
+    ("coverage-below", "Coverage below the floor", "カバレッジが coverage の下限未満"),
+    ("coverage-ignore-invalid", "A malformed coverage exclusion", "カバレッジの除外の書き方が正しくない"),
+    ("uncovered", "A sink no test reached", "テストで一度も通らなかった sink"),
+    (
+        "executed-unrecorded",
+        "The line ran, but the hook did not see it (a process without the hook, ...)",
+        "行は通ったが記録フックでは見ていない(フックの無いプロセスなど)",
+    ),
 ];
 
-pub fn rule_text(rule: &str) -> &'static str {
-    RULES.iter().find(|(k, _)| *k == rule).map_or("", |(_, v)| v)
+pub fn rule_text(rule: &str, lang: Lang) -> &'static str {
+    RULES.iter().find(|(k, _, _)| *k == rule).map_or("", |&(_, en, ja)| lang.pick(en, ja))
+}
+
+/// The reasons an operation was allowed (`Capture::basis`) other than a setting's name: always in English (report.json),
+/// translated by [`basis_text`]
+pub const BASIS_ANNOTATION: &str = "annotation ";
+pub const BASIS_FOLLOW_UP: &str = "follow-up of an earlier operation (rm -r, ...)";
+pub const BASIS_RUNTIME_STRACE_ONLY: &str = "allow.runtime (strace only)";
+const BASIS_VIA: (&str, &str) = ("a connection inside ", " (judged by that call)");
+
+/// The reason an operation was allowed, in the language of the report
+pub fn basis_text(basis: &str, lang: Lang) -> String {
+    if lang == Lang::En {
+        return basis.to_string();
+    }
+    if basis == BASIS_FOLLOW_UP {
+        return "前の操作の続き(rm -r など)".into();
+    }
+    if basis == BASIS_RUNTIME_STRACE_ONLY {
+        return "allow.runtime(strace のみ)".into();
+    }
+    if let Some(op) = basis.strip_prefix(BASIS_VIA.0).and_then(|r| r.strip_suffix(BASIS_VIA.1)) {
+        return format!("{op} の中の接続({op} の呼び出しで判定)");
+    }
+    // "annotation <file>:<line>", alone or after "allow.dependencies.<pkg> + "
+    match basis.strip_prefix(BASIS_ANNOTATION) {
+        Some(rest) => format!("注釈 {rest}"),
+        None => basis.replacen(&format!(" + {BASIS_ANNOTATION}"), " + 注釈 ", 1),
+    }
 }
 fn rule_index(rule: &str) -> usize {
-    RULES.iter().position(|(k, _)| *k == rule).unwrap_or(usize::MAX)
+    RULES.iter().position(|(k, _, _)| *k == rule).unwrap_or(usize::MAX)
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -517,7 +550,7 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
     let annotation_at = |f: &Frame, kind: &str| -> Option<usize> {
         lint.annotations.iter().position(|a| a.kind == kind && a.file == f.file && f.line >= a.start as i64 && f.line <= a.end as i64)
     };
-    let annotation_name = |a: &Annotation| format!("注釈 {}:{}", relative(root, &a.file), a.line);
+    let annotation_name = |a: &Annotation| format!("{BASIS_ANNOTATION}{}:{}", relative(root, &a.file), a.line);
 
     // --- JS hook records ---
     let mut records = input.hook.clone();
@@ -587,7 +620,7 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
             if allowed(&config.ignore, kind, &target)? {
                 basis = "ignore".into();
             } else if let (Some(via), "net") = (&r.via, kind) {
-                basis = format!("{} の中の接続({} の呼び出しで判定)", via.op, via.op);
+                basis = format!("{}{}{}", BASIS_VIA.0, via.op, BASIS_VIA.1);
             } else if first.is_none() {
                 // Only runtime frames: a follow-up of an earlier operation (rm -r removing the children) or the runtime itself
                 let follow_up = kind == "fs.write"
@@ -596,7 +629,7 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
                         p.kind == "fs.write" && p.target.as_deref().is_some_and(|pt| !pt.is_empty() && (target == pt || target.starts_with(&format!("{pt}/"))))
                     });
                 if follow_up {
-                    basis = "前の操作の続き(rm -r など)".into();
+                    basis = BASIS_FOLLOW_UP.into();
                 } else if allowed(&config.allow.runtime, kind, &target)? {
                     basis = "allow.runtime".into();
                 } else {
@@ -970,7 +1003,7 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
                 confirmed_recs.insert(m);
             } else if hooked.contains(&owner) {
                 if allowed(&config.allow.runtime, e.kind, &e.target)? {
-                    st.capture_call(Capture { basis: "allow.runtime(strace のみ)".into(), ..base_c }, op, &e.target, test, sys_params(&e));
+                    st.capture_call(Capture { basis: BASIS_RUNTIME_STRACE_ONLY.into(), ..base_c }, op, &e.target, test, sys_params(&e));
                 } else {
                     st.report_call(Finding { rule: "strace-only", fail: true, ..base_f }, Some(&e.target), test, sys_params(&e));
                     st.capture_call(Capture { rule: Some("strace-only"), ..base_c }, op, &e.target, test, sys_params(&e));
@@ -1078,7 +1111,7 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
     let basis_order = |c: &Capture| {
         if c.rule.is_some() {
             0
-        } else if c.basis.starts_with("注釈") {
+        } else if c.basis.starts_with(BASIS_ANNOTATION) {
             1
         } else if c.basis.starts_with("allow.dependencies") {
             2

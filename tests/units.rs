@@ -5,6 +5,7 @@ mod common;
 use common::TempDir;
 use pawtrail::classify::classify;
 use pawtrail::coverage::{collect_coverage, line_ranges, Counts, FileCoverage, Missed};
+use pawtrail::lang::Lang;
 use pawtrail::lint::{lint_file, parse_annotation_text, LintResult, Sink};
 use pawtrail::patterns::{matches, Vars};
 use pawtrail::report;
@@ -329,7 +330,9 @@ fn coverage_nested_ranges_lines_merged_across_processes() {
     let c = collect_coverage(&dir.path("cov"), &[src, other]);
     assert_eq!((c[0].lines, c[0].covered, c[0].uncovered.clone(), c[0].not_loaded), (7, 5, vec![5, 6], false));
     assert_eq!((c[1].lines, c[1].covered, c[1].not_loaded), (1, 0, true));
-    assert_eq!(line_ranges(&[1, 2, 3, 7, 9, 10], 12), "1-3, 7, 9-10");
+    assert_eq!(line_ranges(&[1, 2, 3, 7, 9, 10], 12, Lang::En), "1-3, 7, 9-10");
+    assert_eq!(line_ranges(&[1, 3, 5], 2, Lang::En), "1, 3, … (1 more)");
+    assert_eq!(line_ranges(&[1, 3, 5], 2, Lang::Ja), "1, 3, …(ほか 1 箇所)");
 }
 
 #[test]
@@ -515,7 +518,7 @@ fn html_a_self_contained_page_with_the_data_embedded_safely() {
         missed: vec![],
     }];
     let lint = LintResult { files: vec![src], ..Default::default() };
-    let data = report::html_data(&dir.0, &summary(), &[], &captures, Some(&coverage), &lint, "1970-01-01T00:00:00.000Z");
+    let data = report::html_data(&dir.0, &summary(), &[], &captures, Some(&coverage), &lint, "1970-01-01T00:00:00.000Z", Lang::En);
     let page = report::render_html(&data);
     assert!(page.starts_with("<!doctype html>"));
     assert!(!page.contains("<script src=") && !page.contains("<link "), "nothing loaded from elsewhere");
@@ -525,6 +528,14 @@ fn html_a_self_contained_page_with_the_data_embedded_safely() {
     let json_text = &page[start..start + page[start..].find("</script>").unwrap()];
     let back: Value = serde_json::from_str(json_text).unwrap();
     assert_eq!(back["files"][0]["file"], "src/a.mts");
+    assert_eq!(back["lang"], "en");
+    assert!(page.contains(r#"<html lang="en">"#));
+    // In Japanese: the page's language, and the texts the page shows
+    let ja = report::html_data(&dir.0, &summary(), &[], &captures, Some(&coverage), &lint, "1970-01-01T00:00:00.000Z", Lang::Ja);
+    assert_eq!(ja["lang"], "ja");
+    assert_eq!(ja["text"]["rule"]["unannotated"], "注釈の無い場所から発生");
+    assert_eq!(ja["text"]["risk"]["review"], "要確認");
+    assert!(report::render_html(&ja).contains(r#"<html lang="ja">"#));
     assert!(back["files"][0]["source"].as_str().unwrap().contains("</script><script>alert"));
     assert_eq!(back["captures"][0]["targets"][0], "</script>");
 }
@@ -563,11 +574,17 @@ fn comment_a_short_summary_with_a_marker_failures_first() {
             ..Default::default()
         },
     ];
-    let md = report::comment_markdown("x", "/r", &summary(), &findings, &captures, None);
+    let md = report::comment_markdown("x", "/r", &summary(), &findings, &captures, None, Lang::En);
     assert!(md.starts_with(&format!("{}\n", report::COMMENT_MARKER)));
+    assert!(md.contains("❌ Failures: 1"), "{md}");
+    assert!(md.contains("| Lines | 90.0% (9 / 10) |"), "{md}");
+    assert!(md.contains("| From a place with no annotation | net | `1.2.3.4:80` | `src/a.mts:3` |  | t1 | 2 |"), "{md}");
+    assert!(md.contains("External operations of the tool (1 rows"), "{md}");
+    assert!(md.encode_utf16().count() < 60_100);
+    // The same in Japanese
+    let md = report::comment_markdown("x", "/r", &summary(), &findings, &captures, None, Lang::Ja);
     assert!(md.contains("❌ 失敗 1 件"));
     assert!(md.contains("| 行 | 90.0%(9 / 10) |"));
     assert!(md.contains("| 注釈の無い場所から発生 | net | `1.2.3.4:80` | `src/a.mts:3` |  | t1 | 2 |"));
     assert!(md.contains("ツール本体の外部操作(1 行"));
-    assert!(md.encode_utf16().count() < 60_100);
 }

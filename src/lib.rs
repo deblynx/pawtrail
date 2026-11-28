@@ -14,6 +14,7 @@ pub mod classify;
 pub mod cli;
 pub mod config;
 pub mod coverage;
+pub mod lang;
 pub mod lint;
 pub mod lint_rs;
 pub mod patterns;

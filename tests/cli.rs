@@ -55,7 +55,7 @@ fn an_option_without_its_value_is_refused_before_anything_is_removed() {
     std::fs::copy(format!("{}/tests/fixtures/good/pawtrail.json", common::root()), dir.path("pawtrail.json")).unwrap();
     std::fs::write(dir.path("keep.txt"), "x").unwrap();
     for args in [&["run", ".", "--out"][..], &["run", ".", "--out", ""], &["run", ".", "--report", "--out", "x"]] {
-        let r = Command::new(env!("CARGO_BIN_EXE_pawtrail")).args(args).current_dir(&dir.0).output().unwrap();
+        let r = Command::new(env!("CARGO_BIN_EXE_pawtrail")).env_remove("PAWTRAIL_LANG").args(args).current_dir(&dir.0).output().unwrap();
         assert_eq!(r.status.code(), Some(2), "{args:?}");
         assert!(String::from_utf8_lossy(&r.stderr).contains("needs a directory"), "{args:?}");
     }
@@ -115,13 +115,50 @@ fn verify_writes_the_reports() {
     std::fs::write(out.path("exit-code"), "0").unwrap();
     std::fs::write(out.path("strace.log"), "1  execve(\"/usr/bin/node\", [\"node\", \"t.mts\"], 0x0 /* 3 vars */) = 0\n").unwrap();
     let reports = out.path("reports");
-    let r = Command::new(env!("CARGO_BIN_EXE_pawtrail")).args(["verify", &root, "--out", &out.0, "--report", &reports]).output().unwrap();
+    let r = Command::new(env!("CARGO_BIN_EXE_pawtrail"))
+        .env_remove("PAWTRAIL_LANG")
+        .args(["verify", &root, "--out", &out.0, "--report", &reports])
+        .output()
+        .unwrap();
     let text = String::from_utf8_lossy(&r.stdout).into_owned() + &String::from_utf8_lossy(&r.stderr);
     assert_eq!(r.status.code(), Some(0), "{text}");
     for f in ["report.md", "report.json", "report.html", "comment.md"] {
         assert!(std::path::Path::new(&format!("{reports}/{f}")).is_file(), "{f}");
     }
+    assert!(text.contains("No failures"), "{text}");
+}
+
+/// The language of the reports and of the output: English by default, Japanese with --lang ja or PAWTRAIL_LANG=ja
+/// (--lang wins); anything else is an error
+#[test]
+fn the_language_is_chosen_with_lang_or_pawtrail_lang() {
+    let root = format!("{}/tests/fixtures/good", common::root());
+    let out = TempDir::new("pawtrail-records-");
+    std::fs::create_dir(out.path("hook")).unwrap();
+    std::fs::write(out.path("exit-code"), "0").unwrap();
+    std::fs::write(out.path("strace.log"), "1  execve(\"/usr/bin/node\", [\"node\", \"t.mts\"], 0x0 /* 3 vars */) = 0\n").unwrap();
+    let verify = |args: &[&str], env: Option<&str>| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_pawtrail"));
+        c.env_remove("PAWTRAIL_LANG").args(["verify", &root, "--out", &out.0]).args(args);
+        if let Some(v) = env {
+            c.env("PAWTRAIL_LANG", v);
+        }
+        let r = c.output().unwrap();
+        (r.status.code(), String::from_utf8_lossy(&r.stdout).into_owned() + &String::from_utf8_lossy(&r.stderr))
+    };
+    let report = || std::fs::read_to_string(out.path("report.md")).unwrap();
+    let (code, text) = verify(&["--lang", "ja"], None);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("失敗はありません") && report().starts_with("# pawtrail の結果"), "{text}");
+    assert!(std::fs::read_to_string(out.path("report.html")).unwrap().contains(r#"<html lang="ja">"#));
+    let (_, text) = verify(&[], Some("ja"));
     assert!(text.contains("失敗はありません"), "{text}");
+    let (_, text) = verify(&["--lang", "en"], Some("ja"));
+    assert!(text.contains("No failures") && report().starts_with("# pawtrail results"), "{text}");
+    for (args, env) in [(&["--lang", "fr"][..], None), (&[][..], Some("fr")), (&["--lang"][..], None)] {
+        let (code, text) = verify(args, env);
+        assert_eq!(code, Some(2), "{args:?} {env:?}: {text}");
+    }
 }
 
 /// A coverage minimum with coverage files that measured none of the sources (broken, or about other scripts) fails; with
@@ -156,9 +193,9 @@ fn coverage_files_that_measure_no_source_are_missing_coverage() {
         }
         std::fs::write(out.path("exit-code"), "0").unwrap();
         std::fs::write(out.path("strace.log"), "1  execve(\"/usr/bin/true\", [\"true\"], 0x0 /* 3 vars */) = 0\n").unwrap();
-        let r = Command::new(env!("CARGO_BIN_EXE_pawtrail")).args(["verify", &project.0, "--out", &out.0]).output().unwrap();
+        let r = Command::new(env!("CARGO_BIN_EXE_pawtrail")).env_remove("PAWTRAIL_LANG").args(["verify", &project.0, "--out", &out.0]).output().unwrap();
         let text = String::from_utf8_lossy(&r.stdout).into_owned();
-        assert_eq!(text.contains("カバレッジを測れなかった"), missing, "{files:?}: {text}");
+        assert_eq!(text.contains("Coverage has floors but could not be measured"), missing, "{files:?}: {text}");
         assert_eq!(r.status.code(), Some(if missing { 1 } else { 0 }), "{files:?}: {text}");
     }
 }
@@ -177,17 +214,17 @@ fn verify_fails_without_the_records() {
         if let Some(s) = strace {
             std::fs::write(out.path("strace.log"), s).unwrap();
         }
-        let r = Command::new(env!("CARGO_BIN_EXE_pawtrail")).args(["verify", &root, "--out", &out.0]).output().unwrap();
+        let r = Command::new(env!("CARGO_BIN_EXE_pawtrail")).env_remove("PAWTRAIL_LANG").args(["verify", &root, "--out", &out.0]).output().unwrap();
         let text = String::from_utf8_lossy(&r.stdout).into_owned();
         assert_eq!(r.status.code(), Some(1), "{exit:?} {strace:?}: {text}");
-        assert!(text.contains("実行の記録が無い"), "{text}");
+        assert!(text.contains("No or broken records of the run"), "{text}");
     }
 }
 
 #[test]
 fn lint_json_lists_sinks_and_annotations() {
     let root = format!("{}/tests/fixtures/bad", common::root());
-    let r = Command::new(env!("CARGO_BIN_EXE_pawtrail")).args(["lint", &root, "--json"]).output().unwrap();
+    let r = Command::new(env!("CARGO_BIN_EXE_pawtrail")).env_remove("PAWTRAIL_LANG").args(["lint", &root, "--json"]).output().unwrap();
     assert_eq!(r.status.code(), Some(1), "the bad fixture has an unannotated sink");
     let v: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
     assert_eq!(v["sinks"].as_array().unwrap().len(), 2);

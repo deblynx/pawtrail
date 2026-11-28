@@ -78,6 +78,51 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+  # The coverage of pawtrail's own Rust code, measured with cargo-llvm-cov while the tests run (the sandbox tests included),
+  # in the job summary. No floor yet. (The coverage in the self-audit's report is of the JavaScript in assets/ only.)
+  coverage:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-22.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Install bubblewrap and strace
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap strace
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - name: Rust toolchain
+        run: rustup toolchain install && rustup component add llvm-tools-preview
+      - uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1
+        with:
+          tool: cargo-llvm-cov@0.9.1
+      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: pawtrail-coverage-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: pawtrail-coverage-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Coverage of the Rust code
+        env:
+          PAWTRAIL_REQUIRE_SANDBOX: '1'
+        run: |
+          cargo llvm-cov --release --locked --summary-only | tee coverage.txt
+          {
+            echo '## Coverage of the Rust code (cargo-llvm-cov)'
+            echo
+            echo '```'
+            cat coverage.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   # Posts the summary on the pull request (one comment, updated on each run). A job of its own, so that the job that runs
   # the pull request's code (audit) never holds a token that can write. Pull requests from forks get a read-only token:
   # skipped
@@ -110,7 +155,9 @@ jobs:
             echo
             echo "**HTML report** (the observed external operations, exclusions and coverage, filterable and sortable, over the source): [pawtrail-report]($ARTIFACT_URL) (unzip it and open \`report.html\`)"
             echo
-            echo "<sub>${SHA:0:7} ・ audit: $AUDIT_RESULT ・ [ジョブ]($RUN_URL)</sub>"
+            echo "The coverage above is of the JavaScript in \`assets/\` only. The coverage of the Rust code is in the summary of the \`coverage\` job."
+            echo
+            echo "<sub>${SHA:0:7} · audit: $AUDIT_RESULT · [job]($RUN_URL)</sub>"
           } > body.md
           body=$(jq -Rs '{body: .}' < body.md)
           auth=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json")

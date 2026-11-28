@@ -476,6 +476,6 @@ fn a_stack_strace_could_not_follow_is_counted() {
     })
     .unwrap();
     assert_eq!(v.summary.cut_stacks, 1);
-    let md = pawtrail::report::markdown(&v.findings, &v.summary, &v.captures, None, None, ROOT);
+    let md = pawtrail::report::markdown(&v.findings, &v.summary, &v.captures, None, None, ROOT, pawtrail::lang::Lang::En);
     assert!(md.contains("force-frame-pointers"), "{md}");
 }

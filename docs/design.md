@@ -2,7 +2,7 @@
 
 English | [日本語](ja/design.md)
 
-A way to make sure, mechanically and not by human review alone, that a tool makes no unexpected external operations (file writes, network connections, started processes). For how to use it, see the [README](../README.md).
+A way to make sure, mechanically and not by human review alone, that a tool makes no unexpected external operations (file writes, network connections, started processes). For how to use it, see the [README](../README.md); for how the code is put together, [architecture.md](architecture.md).
 
 ![Three stages, static analysis, recording inside a sandbox, and verification, stop external operations, record them, and check them against the annotations](images/pawtrail.svg)
 

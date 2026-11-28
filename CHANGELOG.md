@@ -4,4 +4,4 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
-- First public version (0.1.0, not yet released): `lint`, `run` and `verify` for Node.js tools and Rust tools on Linux, the HTML, Markdown and JSON reports, and the self-audit in CI.
+- First public version (0.1.0, not yet released): `lint`, `run` and `verify` for Node.js tools and Rust tools on Linux, the HTML, Markdown and JSON reports in English or Japanese (`--lang`, `PAWTRAIL_LANG`), the self-audit in CI, and the coverage of the Rust code in CI (cargo-llvm-cov).

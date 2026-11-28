@@ -2,10 +2,10 @@
 
 [English](README.md) | 日本語
 
-ツールのテストをサンドボックスの中で走らせ、その間の外部操作(ファイルの書き込み・通信・プロセスの起動)を記録し、ソースの `pawtrail` 注釈と突き合わせる検証ツールです。対象は Node.js と Rust のツールで、Linux で動きます。設計と考え方は [docs/ja/design.md](docs/ja/design.md) を参照してください。
+ツールのテストをサンドボックスの中で走らせ、その間の外部操作(ファイルの書き込み・通信・プロセスの起動)を記録し、ソースの `pawtrail` 注釈と突き合わせる検証ツールです。対象は Node.js と Rust のツールで、Linux で動きます。設計と考え方は [docs/ja/design.md](docs/ja/design.md)、コードの組み立ては [docs/ja/architecture.md](docs/ja/architecture.md) を参照してください。
 
 ```console
-$ pawtrail run tests/fixtures/good
+$ pawtrail run tests/fixtures/good --lang ja
 lint: 1 file(s), 1 sink(s), 1 annotation(s), 0 problem(s)
   (テストの出力)
 # pawtrail の結果
@@ -21,7 +21,7 @@ lint: 1 file(s), 1 sink(s), 1 annotation(s), 0 problem(s)
 違反があると、操作ごとに「発生箇所(ファイル:行)・パッケージ・プロセス・テスト名」付きで報告し、終了コード 1 を返します(テストは全部通っていても)。
 
 ```
-$ pawtrail run tests/fixtures/bad
+$ pawtrail run tests/fixtures/bad --lang ja
 | 判定 | 種類 | 操作 | 宛先 | 発生箇所 | パッケージ | プロセス | テスト | 回数 |
 | 注釈の無い場所から発生 | fs.write | writeFile | {home}/.pawtrail-fixture-leak | src/app.mts:12 |  |  | does something sneaky | 1 |
 | 注釈の無い場所から発生 | net | fetch | 192.0.2.1:80 | src/app.mts:15 |  |  | does something sneaky | 1 |
@@ -30,7 +30,7 @@ $ pawtrail run tests/fixtures/bad
 | サンドボックスが拒否した試み (ENETUNREACH) | net | connect | 192.0.2.1:80 | src/app.mts:15 |  | node test/check.mts | does something sneaky | 1 |
 ```
 
-この 2 つは、このリポジトリの `tests/fixtures/` にあります。中身は「[例: 同梱のフィクスチャで試す](#例-同梱のフィクスチャで試す)」を参照してください。
+出力は既定では英語で、`--lang ja`(または `PAWTRAIL_LANG=ja`)で日本語になります。この 2 つは、このリポジトリの `tests/fixtures/` にあります。中身は「[例: 同梱のフィクスチャで試す](#例-同梱のフィクスチャで試す)」を参照してください。
 
 ## 結果のレビュー
 
@@ -105,7 +105,6 @@ cargo install --git https://github.com/deblynx/pawtrail --locked   # ~/.cargo/bi
 cargo build --release   # target/release/pawtrail(単一のバイナリ。記録フックとレポートの画面を埋め込む)
 ```
 
-レポート(`report.md`・`report.html`・`comment.md`)と端末への出力は、いまのところ日本語です。
 
 ## コマンド
 
@@ -116,6 +115,8 @@ cargo build --release   # target/release/pawtrail(単一のバイナリ。記録
 | `verify [dir] [--out <dir>]` | 前回の `run` の記録を照合し直す(設定や注釈を直したとき) |
 
 `dir` は `pawtrail.json` のあるディレクトリ(既定はカレントディレクトリ)。記録とレポート(`report.html`・`report.md`・`report.json`・`comment.md`)は `--out`(既定は `<dir>/.pawtrail/`)に書きます。`--report <dir>` を付けると、レポートだけをそこに書きます。`lint --json` は sink・注釈・問題を JSON で出します。
+
+`--lang <en|ja>` で、レポートと端末への出力の言語を選べます。既定は英語(`en`)で、`ja` で日本語になります。環境変数 `PAWTRAIL_LANG=ja` でも同じです(`--lang` が優先)。`report.json` は、どちらの言語でも識別子と英語のままです。
 
 ## pawtrail 注釈
 
@@ -176,6 +177,7 @@ fs.renameSync(tmp, path);
 | テストのコマンドが失敗した | 失敗 | |
 | カバレッジを測れなかった | 失敗 | `coverage` に下限があるのに、`sources` のどのファイルのカバレッジも取れなかった(Node が走らなかった、Rust だけのツール、カバレッジのファイルが壊れている・ほかのスクリプトのものだけなど) |
 | カバレッジが coverage の下限未満 | 失敗 | `coverage` の `lines`・`functions`・`branches` を設定したときだけ |
+| カバレッジの除外の書き方が正しくない | 失敗 | 理由(` -- ` のあと)の無い `// coverage: ignore`、対になる `stop` の無い `start`(またはその逆) |
 | テストで一度も通らなかった sink | 報告のみ | 注釈が記録にも行カバレッジにも出なかった。`dynamic` は行カバレッジでだけ判定する |
 | 行は通ったが記録フックでは見ていない | 報告のみ | フックの無いプロセスの中の操作など |
 
@@ -223,6 +225,7 @@ cargo test --release --no-run && ./target/release/pawtrail run .
 - サンドボックスを入れ子にするテスト(フィクスチャを実際に監査する 2 件)は、そこでは飛ばします。1 つのプロセスを追跡できるトレーサーは 1 つだけなので、strace の下では strace が動かないためです。ほかのテスト(照合、lint、分類、レポート、CLI、実行の準備)は監査の対象です。
 - 実行時に確かめられる注釈 21 件のうち、テストで通るのは 9 件です(レポートの書き込み、実行の準備、前回の一時ディレクトリの削除)。サンドボックスの起動など残りは、入れ子にできないテストでしか通りません。
 - JS フックが引数の秘密を伏せることを確かめるテストは、フックを入れた Node を直接起動します(`allow.tests` の `{node}`)。その Node の操作は、監査からは JS フックの無いプロセスの操作に見えます(フックの記録が監査の外に書かれるため)。
+- 自己監査のレポートに出るカバレッジは、`assets/` の JavaScript だけのものです(pawtrail は、監査するツールの Rust のカバレッジをまだ測りません)。pawtrail 自身の Rust のコードのカバレッジは、CI の `coverage` ジョブが cargo-llvm-cov で測ります。
 - わざと、lint をすり抜ける書き込み(`File::options()` で一時ディレクトリとホームへ)を `verify` に入れると、監査は「注釈の無い場所から発生」と「サンドボックスが拒否」を、発生箇所 `src/verify.rs` の行付きで失敗にしました。
 
 ## 例: 同梱のフィクスチャで試す
@@ -251,7 +254,7 @@ cargo build --release
 
 ## 実装とテスト
 
-Rust の単一バイナリです。ソースの解析は [oxc](https://oxc.rs/) で、外部操作の箇所(sink)と未実行コードの分類は TypeScript コンパイラの構文木の形に合わせて読みます(`src/ast.rs`)。記録フック(`assets/hook.mjs`)とレポートの画面(`assets/report/`)はバイナリに埋め込みます。
+Rust の単一バイナリです(モジュールと、それぞれが書くもの: [docs/ja/architecture.md](docs/ja/architecture.md))。ソースの解析は [oxc](https://oxc.rs/) で、外部操作の箇所(sink)と未実行コードの分類は TypeScript コンパイラの構文木の形に合わせて読みます(`src/ast.rs`)。記録フック(`assets/hook.mjs`)とレポートの画面(`assets/report/`)はバイナリに埋め込みます。
 
 最初は TypeScript で書き、同じ仕様の Rust 実装を並べて、同じ入力に同じ出力を出すことを比べながら移しました(lint 600 ファイル余り、分類 約 15 万件、サンドボックス実行、実在の Node のツールの監査の記録とレポート 4 種で違いなし)。TypeScript 実装は [tests/corpus/](tests/corpus/README.md) にテストの入力として残しています。
 

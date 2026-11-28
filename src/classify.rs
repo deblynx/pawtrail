@@ -8,6 +8,7 @@
 
 use crate::ast::{build_tree, Tag, Tree};
 use crate::coverage::{FileCoverage, Risk};
+use crate::lang::Lang;
 use crate::lint::LintResult;
 use std::collections::{HashMap, HashSet};
 
@@ -174,28 +175,29 @@ pub fn classify(coverage: &mut [FileCoverage], lint: &LintResult, texts: &HashMa
     }
 }
 
-pub fn risk_text(level: &str) -> &'static str {
+pub fn risk_text(level: &str, lang: Lang) -> &'static str {
     match level {
-        "high" => "高",
-        "review" => "要確認",
-        _ => "低",
+        "high" => lang.pick("high", "高"),
+        "review" => lang.pick("check", "要確認"),
+        _ => lang.pick("low", "低"),
     }
 }
 
-pub const RULE_TEXT: [(&str, &str); 11] = [
-    ("external-op", "外部操作を含む"),
-    ("call", "関数を呼ぶ"),
-    ("new", "オブジェクトを作る"),
-    ("await", "await / yield"),
-    ("loop", "ループ"),
-    ("state", "外の状態を書き換える"),
-    ("throw", "例外を投げるだけ"),
-    ("control", "制御だけ(break・continue・return)"),
-    ("local", "ローカル変数だけ"),
-    ("value", "値だけ"),
-    ("empty", "空"),
+/// The reasons for a classification: the id, and the text in English and in Japanese
+pub const RULE_TEXT: [(&str, &str, &str); 11] = [
+    ("external-op", "contains an external operation", "外部操作を含む"),
+    ("call", "calls a function", "関数を呼ぶ"),
+    ("new", "creates an object", "オブジェクトを作る"),
+    ("await", "await / yield", "await / yield"),
+    ("loop", "a loop", "ループ"),
+    ("state", "changes outer state", "外の状態を書き換える"),
+    ("throw", "only throws", "例外を投げるだけ"),
+    ("control", "only controls flow (break, continue, return)", "制御だけ(break・continue・return)"),
+    ("local", "only local variables", "ローカル変数だけ"),
+    ("value", "only a value", "値だけ"),
+    ("empty", "empty", "空"),
 ];
 
-pub fn rule_text(rule: &str) -> &str {
-    RULE_TEXT.iter().find(|(k, _)| *k == rule).map_or(rule, |(_, v)| v)
+pub fn rule_text(rule: &str, lang: Lang) -> &str {
+    RULE_TEXT.iter().find(|(k, _, _)| *k == rule).map_or(rule, |&(_, en, ja)| lang.pick(en, ja))
 }

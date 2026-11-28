@@ -3,9 +3,10 @@
 
 use crate::classify::{risk_text, rule_text as class_rule_text, RULE_TEXT as CLASS_RULE_TEXT};
 use crate::coverage::{line_ranges, FileCoverage};
+use crate::lang::Lang;
 use crate::lint::LintResult;
 use crate::util::{basename, js_cmp, relative, to_fixed1};
-use crate::verify::{rule_text, Capture, Finding, Summary, RULES};
+use crate::verify::{basis_text, rule_text, Capture, Finding, Summary, RULES};
 use serde_json::{json, Map, Value};
 
 fn pct(n: usize, d: usize) -> String {
@@ -24,8 +25,33 @@ fn c(s: &str) -> String {
     cell(Some(s))
 }
 
-fn place(site: &Option<String>, origin: &Option<String>, fallback: Option<&str>) -> Option<String> {
-    site.clone().or_else(|| origin.as_ref().filter(|o| !o.is_empty()).map(|o| format!("起動元 {o}"))).or_else(|| fallback.map(String::from))
+fn place(site: &Option<String>, origin: &Option<String>, fallback: Option<&str>, lang: Lang) -> Option<String> {
+    site.clone()
+        .or_else(|| origin.as_ref().filter(|o| !o.is_empty()).map(|o| format!("{} {o}", lang.pick("started by", "起動元"))))
+        .or_else(|| fallback.map(String::from))
+}
+
+/// "90.0% (9 / 10)" in English, "90.0%(9 / 10)" in Japanese; `unit` follows the counts ("lines", "行")
+fn ratio(n: usize, d: usize, unit: &str, lang: Lang) -> String {
+    let unit = if unit.is_empty() { String::new() } else { format!(" {unit}") };
+    match lang {
+        Lang::En => format!("{} ({n} / {d}{unit})", pct(n, d)),
+        Lang::Ja => format!("{}({n} / {d}{unit})", pct(n, d)),
+    }
+}
+
+/// " (detail)" in English, " (detail)" or "(detail)" in Japanese (as the reports were first written)
+fn paren(s: &str, space: bool, lang: Lang) -> String {
+    if lang == Lang::En || space {
+        format!(" ({s})")
+    } else {
+        format!("({s})")
+    }
+}
+
+/// The heading of the report, also the first line of the terminal output
+fn title(lang: Lang) -> &'static str {
+    lang.pick("# pawtrail results", "# pawtrail の結果")
 }
 
 pub fn markdown(
@@ -35,41 +61,69 @@ pub fn markdown(
     coverage: Option<&[FileCoverage]>,
     lint: Option<&LintResult>,
     root: &str,
+    lang: Lang,
 ) -> String {
+    let l = lang;
     let fails: Vec<&Finding> = findings.iter().filter(|f| f.fail).collect();
     let reports: Vec<&Finding> = findings.iter().filter(|f| !f.fail).collect();
-    let mut out: Vec<String> = vec!["# pawtrail の結果".into(), String::new()];
-    out.push(if fails.is_empty() { "**失敗はありません**".into() } else { format!("**失敗: {} 件**", fails.len()) });
+    let mut out: Vec<String> = vec![title(l).into(), String::new()];
+    out.push(match (fails.len(), l) {
+        (0, _) => l.pick("**No failures**", "**失敗はありません**").into(),
+        (n, Lang::En) => format!("**Failures: {n}**"),
+        (n, Lang::Ja) => format!("**失敗: {n} 件**"),
+    });
     out.push(String::new());
-    out.push(format!(
-        "- 記録: JS フック {} 件、strace {} 件(プロセス {}、うち JS フックあり {})",
-        summary.hook_events, summary.strace_events, summary.processes, summary.hooked_processes
-    ));
-    out.push(format!("- sink {} か所、実行時に確かめられる注釈 {} 件のうち、テストで通ったもの {} 件", summary.sinks, summary.annotations, summary.covered));
-    if let Some(l) = &summary.lines {
-        out.push(format!("- 行カバレッジ(全プロセス): {}({} / {} 行)", pct(l.covered, l.total), l.covered, l.total));
+    let s = summary;
+    out.push(match l {
+        Lang::En => format!(
+            "- Records: {} from the JS hook, {} from strace ({} processes, {} of them with the JS hook)",
+            s.hook_events, s.strace_events, s.processes, s.hooked_processes
+        ),
+        Lang::Ja => format!(
+            "- 記録: JS フック {} 件、strace {} 件(プロセス {}、うち JS フックあり {})",
+            s.hook_events, s.strace_events, s.processes, s.hooked_processes
+        ),
+    });
+    out.push(match l {
+        Lang::En => format!("- Sinks: {}; annotations a run can confirm: {}, reached by the tests: {}", s.sinks, s.annotations, s.covered),
+        Lang::Ja => format!("- sink {} か所、実行時に確かめられる注釈 {} 件のうち、テストで通ったもの {} 件", s.sinks, s.annotations, s.covered),
+    });
+    if let Some(c) = &s.lines {
+        out.push(format!("- {}: {}", l.pick("Line coverage (all processes)", "行カバレッジ(全プロセス)"), ratio(c.covered, c.total, l.pick("lines", "行"), l)));
     }
-    if let (Some(f), Some(b)) = (&summary.functions, &summary.branches) {
-        out.push(format!("- 関数: {}({} / {})、分岐: {}({} / {})", pct(f.covered, f.total), f.covered, f.total, pct(b.covered, b.total), b.covered, b.total));
+    if let (Some(f), Some(b)) = (&s.functions, &s.branches) {
+        out.push(match l {
+            Lang::En => format!("- Functions: {}, branches: {}", ratio(f.covered, f.total, "", l), ratio(b.covered, b.total, "", l)),
+            Lang::Ja => format!("- 関数: {}、分岐: {}", ratio(f.covered, f.total, "", l), ratio(b.covered, b.total, "", l)),
+        });
     }
-    if summary.cut_stacks > 0 {
-        out.push(format!("- {CUT_STACKS}: {} 件", summary.cut_stacks));
+    if s.cut_stacks > 0 {
+        out.push(match l {
+            Lang::En => format!("- {}: {}", cut_stacks(l), s.cut_stacks),
+            Lang::Ja => format!("- {}: {} 件", cut_stacks(l), s.cut_stacks),
+        });
     }
     out.push(String::new());
     if !fails.is_empty() {
-        out.push("## 失敗".into());
+        out.push(l.pick("## Failures", "## 失敗").into());
         out.push(String::new());
-        out.push("| 判定 | 種類 | 操作 | 宛先 | 発生箇所 | パッケージ | プロセス | テスト | 回数 |".into());
+        out.push(
+            l.pick(
+                "| Verdict | Kind | Operation | Target | Origin | Package | Process | Test | Count |",
+                "| 判定 | 種類 | 操作 | 宛先 | 発生箇所 | パッケージ | プロセス | テスト | 回数 |",
+            )
+            .into(),
+        );
         out.push("|---|---|---|---|---|---|---|---|---|".into());
         for f in &fails {
             out.push(format!(
                 "| {}{} | {} | {} | {} | {} | {} | {} | {} | {} |",
-                rule_text(f.rule),
-                f.detail.as_ref().filter(|d| !d.is_empty()).map(|d| format!(" ({})", c(d))).unwrap_or_default(),
+                rule_text(f.rule, l),
+                f.detail.as_ref().filter(|d| !d.is_empty()).map(|d| paren(&c(d), true, l)).unwrap_or_default(),
                 f.kind.as_deref().unwrap_or(""),
                 cell(f.op.as_deref()),
                 c(&f.targets.join(" / ")),
-                cell(place(&f.site, &f.origin, None).as_deref()),
+                cell(place(&f.site, &f.origin, None, l).as_deref()),
                 cell(f.pkg.as_deref()),
                 cell(f.process.as_deref()),
                 c(&f.tests.join(" / ")),
@@ -79,9 +133,9 @@ pub fn markdown(
         out.push(String::new());
     }
     if !reports.is_empty() {
-        out.push("## 報告: 記録で確かめられなかった注釈".into());
+        out.push(l.pick("## Reported: annotations the records could not confirm", "## 報告: 記録で確かめられなかった注釈").into());
         out.push(String::new());
-        out.push("| 注釈 | 種類 | パターン | 状態 |".into());
+        out.push(l.pick("| Annotation | Kind | Patterns | State |", "| 注釈 | 種類 | パターン | 状態 |").into());
         out.push("|---|---|---|---|".into());
         for f in &reports {
             out.push(format!(
@@ -89,20 +143,29 @@ pub fn markdown(
                 cell(f.site.as_deref()),
                 f.kind.as_deref().unwrap_or("undefined"),
                 cell(f.detail.as_deref()),
-                rule_text(f.rule)
+                rule_text(f.rule, l)
             ));
         }
         out.push(String::new());
     }
     if let Some(coverage) = coverage.filter(|c| !c.is_empty()) {
-        out.push("## カバレッジ".into());
+        out.push(l.pick("## Coverage", "## カバレッジ").into());
         out.push(String::new());
-        out.push("テストを走らせたすべてのプロセス(子プロセス・Worker を含む)のカバレッジを合わせたものです。「分岐」は V8 のブロック(if/else、?:、&&・||・?? の右側、catch、ループの本体など)。「sink」は外部操作の箇所のうち、通らなかったもの / 全体です。".into());
+        out.push(l.pick(
+            "The coverage of every process the tests ran (child processes and workers included), merged. \"Branches\" are V8's blocks (if/else, ?:, the right side of && || ??, catch, loop bodies, ...). \"Sinks\" are the places of external operations not reached / all of them.",
+            "テストを走らせたすべてのプロセス(子プロセス・Worker を含む)のカバレッジを合わせたものです。「分岐」は V8 のブロック(if/else、?:、&&・||・?? の右側、catch、ループの本体など)。「sink」は外部操作の箇所のうち、通らなかったもの / 全体です。",
+        ).into());
         out.push(String::new());
-        out.push("| ファイル | 行 | 関数 | 分岐 | sink | 通らなかった行 | 除外した行 |".into());
+        out.push(
+            l.pick(
+                "| File | Lines | Functions | Branches | Sinks | Lines not reached | Excluded lines |",
+                "| ファイル | 行 | 関数 | 分岐 | sink | 通らなかった行 | 除外した行 |",
+            )
+            .into(),
+        );
         out.push("|---|---|---|---|---|---|---|".into());
         for cv in coverage {
-            let sinks: Vec<_> = lint.map(|l| l.sinks.iter().filter(|k| k.file == cv.file).collect()).unwrap_or_default();
+            let sinks: Vec<_> = lint.map(|li| li.sinks.iter().filter(|k| k.file == cv.file).collect()).unwrap_or_default();
             let missed: Vec<_> = sinks.iter().filter(|k| cv.uncovered.contains(&k.line)).collect();
             let name = relative(root, &cv.file);
             let sink_cell = if sinks.is_empty() {
@@ -115,7 +178,11 @@ pub fn markdown(
                     if missed.is_empty() {
                         String::new()
                     } else {
-                        format!("({} 行)", missed.iter().map(|k| k.line.to_string()).collect::<Vec<_>>().join(", "))
+                        let lines = missed.iter().map(|k| k.line.to_string()).collect::<Vec<_>>().join(", ");
+                        match l {
+                            Lang::En => format!(" (lines {lines})"),
+                            Lang::Ja => format!("({lines} 行)"),
+                        }
                     }
                 )
             };
@@ -123,11 +190,11 @@ pub fn markdown(
             out.push(format!(
                 "| {} | {} | {} | {} | {} | {} | {} |",
                 c(&name),
-                if cv.not_loaded { "読み込まれていない".into() } else { pct(cv.covered, cv.lines) },
+                if cv.not_loaded { l.pick("not loaded", "読み込まれていない").into() } else { pct(cv.covered, cv.lines) },
                 pct(cv.functions.covered, cv.functions.total),
                 pct(cv.branches.covered, cv.branches.total),
                 sink_cell,
-                c(&line_ranges(&cv.uncovered, 12)),
+                c(&line_ranges(&cv.uncovered, 12, l)),
                 if ignored > 0 { ignored.to_string() } else { String::new() }
             ));
         }
@@ -141,43 +208,59 @@ pub fn markdown(
             coverage.iter().flat_map(|cv| cv.missed.iter().map(move |m| (relative(root, &cv.file), m))).collect();
         let lv = |m: &crate::coverage::Missed| m.risk.as_ref().map_or("review", |r| r.level);
         missed.sort_by(|a, b| order(lv(a.1)).cmp(&order(lv(b.1))).then_with(|| js_cmp(&a.0, &b.0)).then(a.1.line.cmp(&b.1.line)));
-        let count = |l: &str| missed.iter().filter(|m| lv(m.1) == l).count();
-        out.push(format!("### 通らなかった処理({} 件: 高 {}、要確認 {}、低 {})", missed.len(), count("high"), count("review"), count("low")));
+        let count = |x: &str| missed.iter().filter(|m| lv(m.1) == x).count();
+        out.push(match l {
+            Lang::En => format!("### Code that never ran ({}: high {}, check {}, low {})", missed.len(), count("high"), count("review"), count("low")),
+            Lang::Ja => format!("### 通らなかった処理({} 件: 高 {}、要確認 {}、低 {})", missed.len(), count("high"), count("review"), count("low")),
+        });
         out.push(String::new());
         if !missed.is_empty() {
-            out.push("どのプロセスでも一度も呼ばれなかった関数と、一度も通らなかった分岐(if/else、?:、&&・||・?? の右側、catch など)です。外側が通らなかったものだけを出します(その中は出さない)。「分類」はコードの形だけで決める汎用の静的ルールです: **高** は外部操作(sink)か抜け道を含む、**要確認** は関数呼び出し・外の状態の書き換え・ループ・await を含む、**低** は値を返すだけ・制御だけ・例外を投げるだけ・ローカル変数だけ・空。".into());
+            out.push(l.pick(
+                "Functions that no process ever called, and branches never taken (if/else, ?:, the right side of && || ??, catch, ...). Only the outermost ones are listed (not what is inside them). The \"classification\" is a generic static rule that looks only at the shape of the code: **high** contains an external operation (sink) or a loophole; **check** contains a call, a change to outer state, a loop or await; **low** only returns a value, only controls flow, only throws, only uses local variables, or is empty.",
+                "どのプロセスでも一度も呼ばれなかった関数と、一度も通らなかった分岐(if/else、?:、&&・||・?? の右側、catch など)です。外側が通らなかったものだけを出します(その中は出さない)。「分類」はコードの形だけで決める汎用の静的ルールです: **高** は外部操作(sink)か抜け道を含む、**要確認** は関数呼び出し・外の状態の書き換え・ループ・await を含む、**低** は値を返すだけ・制御だけ・例外を投げるだけ・ローカル変数だけ・空。",
+            ).into());
             out.push(String::new());
-            out.push("| 分類 | 場所 | 種類 | 理由 | コード |".into());
+            out.push(l.pick("| Classification | Location | Kind | Reason | Code |", "| 分類 | 場所 | 種類 | 理由 | コード |").into());
             out.push("|---|---|---|---|---|".into());
             for (file, m) in &missed {
+                let name = m.name.as_ref().map(|n| format!(" {}", c(n))).unwrap_or_default();
                 out.push(format!(
                     "| {} | {} | {} | {} | `{}` |",
-                    m.risk.as_ref().map_or("", |r| risk_text(r.level)),
+                    m.risk.as_ref().map_or("", |r| risk_text(r.level, l)),
                     c(&format!("{file}:{}:{}", m.line, m.col)),
-                    if m.kind == "function" { format!("関数{}", m.name.as_ref().map(|n| format!(" {}", c(n))).unwrap_or_default()) } else { "分岐".into() },
-                    m.risk.as_ref().map_or("", |r| class_rule_text(r.rule)),
+                    if m.kind == "function" { format!("{}{name}", l.pick("function", "関数")) } else { l.pick("branch", "分岐").into() },
+                    m.risk.as_ref().map_or("", |r| class_rule_text(r.rule, l)),
                     c(&m.code.replace('`', "'"))
                 ));
             }
         } else {
-            out.push("ありません。".into());
+            out.push(l.pick("None.", "ありません。").into());
         }
         out.push(String::new());
         let ex: Vec<(String, &crate::coverage::Ignored)> =
             coverage.iter().flat_map(|cv| cv.ignored.iter().map(move |g| (relative(root, &cv.file), g))).collect();
         if !ex.is_empty() {
-            out.push(format!("### カバレッジから除外した行({} 箇所)", ex.len()));
+            out.push(match l {
+                Lang::En => format!("### Lines excluded from coverage ({})", ex.len()),
+                Lang::Ja => format!("### カバレッジから除外した行({} 箇所)", ex.len()),
+            });
             out.push(String::new());
-            out.push("| 分類 | 場所 | 除外した行 | 除外の理由 | 分類の理由 |".into());
+            out.push(
+                l.pick(
+                    "| Classification | Location | Excluded lines | Reason for the exclusion | Reason for the classification |",
+                    "| 分類 | 場所 | 除外した行 | 除外の理由 | 分類の理由 |",
+                )
+                .into(),
+            );
             out.push("|---|---|---|---|---|".into());
             for (file, g) in &ex {
                 out.push(format!(
                     "| {} | {} | {} | {} | {} |",
-                    g.risk.as_ref().map_or("", |r| risk_text(r.level)),
+                    g.risk.as_ref().map_or("", |r| risk_text(r.level, l)),
                     c(&format!("{file}:{}", g.line)),
-                    c(&line_ranges(&g.lines, 12)),
+                    c(&line_ranges(&g.lines, 12, l)),
                     c(&g.reason),
-                    g.risk.as_ref().map_or("", |r| class_rule_text(r.rule))
+                    g.risk.as_ref().map_or("", |r| class_rule_text(r.rule, l))
                 ));
             }
             out.push(String::new());
@@ -187,17 +270,21 @@ pub fn markdown(
         let ops: usize = captures.iter().map(|c| c.count).sum();
         let tool: Vec<&Capture> = captures.iter().filter(|c| c.basis != "allow.tests").collect();
         let tests: Vec<&Capture> = captures.iter().filter(|c| c.basis == "allow.tests").collect();
-        let head = "| 判定 | 根拠 | 記録 | 種類 | 操作 | 宛先(例) | 発生箇所 | パッケージ | プロセス | テスト(例) | 回数 | strace |\n|---|---|---|---|---|---|---|---|---|---|---|---|";
+        let head = l.pick(
+            "| Verdict | Reason | Record | Kind | Operation | Target (examples) | Origin | Package | Process | Test (examples) | Count | strace |\n|---|---|---|---|---|---|---|---|---|---|---|---|",
+            "| 判定 | 根拠 | 記録 | 種類 | 操作 | 宛先(例) | 発生箇所 | パッケージ | プロセス | テスト(例) | 回数 | strace |\n|---|---|---|---|---|---|---|---|---|---|---|---|",
+        );
+        let allowed = l.pick("allowed", "許可");
         let row = |x: &Capture| {
             format!(
                 "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
-                x.rule.map(|r| format!("**失敗**: {}", rule_text(r))).unwrap_or_else(|| "許可".into()),
-                c(&x.basis),
+                x.rule.map(|r| format!("**{}**: {}", l.pick("failure", "失敗"), rule_text(r, l))).unwrap_or_else(|| allowed.into()),
+                c(&basis_text(&x.basis, l)),
                 if x.source == "js" { "JS" } else { "strace" },
                 x.kind,
                 c(&x.ops.join(", ")),
                 c(&x.targets.join(" / ")),
-                cell(place(&x.site, &x.origin, None).as_deref()),
+                cell(place(&x.site, &x.origin, None, l).as_deref()),
                 cell(x.pkg.as_deref()),
                 cell(x.process.as_deref()),
                 c(&x.tests.join(" / ")),
@@ -205,18 +292,27 @@ pub fn markdown(
                 if x.source == "js" { x.confirmed.to_string() } else { String::new() }
             )
         };
-        out.push("## 全キャプチャ一覧".into());
+        out.push(l.pick("## Every capture", "## 全キャプチャ一覧").into());
         out.push(String::new());
-        out.push(format!("記録した外部操作 {ops} 件です(許可されたものを含む)。「根拠」はその操作を通した注釈・設定、「strace」は JS の呼び出しの裏の syscall を strace でも確認できた件数です。"));
+        out.push(match l {
+            Lang::En => format!("{ops} external operations were recorded, the allowed ones included. \"Reason\" is the annotation or the setting that allowed the operation; \"strace\" is how many of the JS calls strace also saw the syscall of."),
+            Lang::Ja => format!("記録した外部操作 {ops} 件です(許可されたものを含む)。「根拠」はその操作を通した注釈・設定、「strace」は JS の呼び出しの裏の syscall を strace でも確認できた件数です。"),
+        });
         out.push(String::new());
-        out.push(format!("### ツール本体({} 行)", tool.len()));
+        out.push(match l {
+            Lang::En => format!("### The tool ({} rows)", tool.len()),
+            Lang::Ja => format!("### ツール本体({} 行)", tool.len()),
+        });
         out.push(String::new());
         out.push(head.into());
         out.extend(tool.iter().map(|x| row(x)));
         out.push(String::new());
-        out.push(format!("### テストコード(allow.tests、ファイルごと、{} 行)", tests.len()));
+        out.push(match l {
+            Lang::En => format!("### The test code (allow.tests, per file, {} rows)", tests.len()),
+            Lang::Ja => format!("### テストコード(allow.tests、ファイルごと、{} 行)", tests.len()),
+        });
         out.push(String::new());
-        out.push("<details><summary>開く</summary>".into());
+        out.push(format!("<details><summary>{}</summary>", l.pick("Open", "開く")));
         out.push(String::new());
         out.push(head.into());
         out.extend(tests.iter().map(|x| row(x)));
@@ -228,7 +324,12 @@ pub fn markdown(
 }
 
 /// What a cut stack means for the reader, and what to do about it
-const CUT_STACKS: &str = "strace がスタックを途中までしか辿れず、発生箇所を決められなかった操作(JS フックの無いプロセスの操作として判定。Rust なら `-C force-frame-pointers=yes` でビルドすると辿れる)";
+fn cut_stacks(lang: Lang) -> &'static str {
+    lang.pick(
+        "Operations whose origin could not be told because strace could follow their stack only part of the way (judged as operations of a process without the JS hook; for Rust, build with `-C force-frame-pointers=yes` so that it can follow them)",
+        "strace がスタックを途中までしか辿れず、発生箇所を決められなかった操作(JS フックの無いプロセスの操作として判定。Rust なら `-C force-frame-pointers=yes` でビルドすると辿れる)",
+    )
+}
 
 pub const COMMENT_MARKER: &str = "<!-- pawtrail-report -->";
 /// GitHub refuses comments over 65,536 characters; the CI job appends a few lines
@@ -241,7 +342,16 @@ fn code(s: Option<&str>) -> String {
     }
 }
 
-pub fn comment_markdown(tool_name: &str, root: &str, s: &Summary, findings: &[Finding], captures: &[Capture], coverage: Option<&[FileCoverage]>) -> String {
+pub fn comment_markdown(
+    tool_name: &str,
+    root: &str,
+    s: &Summary,
+    findings: &[Finding],
+    captures: &[Capture],
+    coverage: Option<&[FileCoverage]>,
+    lang: Lang,
+) -> String {
+    let l = lang;
     let fails: Vec<&Finding> = findings.iter().filter(|f| f.fail).collect();
     let unconfirmed: Vec<&Finding> = findings.iter().filter(|f| !f.fail).collect();
     let tool: Vec<&Capture> = captures.iter().filter(|c| c.basis != "allow.tests").collect();
@@ -250,42 +360,65 @@ pub fn comment_markdown(tool_name: &str, root: &str, s: &Summary, findings: &[Fi
         coverage.unwrap_or(&[]).iter().flat_map(|cv| cv.ignored.iter().map(move |g| (relative(root, &cv.file), g))).collect();
     let by_risk = |lv: &str| excl.iter().filter(|(_, g)| g.risk.as_ref().is_some_and(|r| r.level == lv)).count();
     let mut out: Vec<String> = vec![COMMENT_MARKER.into(), format!("## pawtrail: {tool_name}"), String::new()];
-    out.push(if fails.is_empty() { "**✅ 失敗はありません**".into() } else { format!("**❌ 失敗 {} 件**", fails.len()) });
+    out.push(match (fails.len(), l) {
+        (0, _) => l.pick("**✅ No failures**", "**✅ 失敗はありません**").into(),
+        (n, Lang::En) => format!("**❌ Failures: {n}**"),
+        (n, Lang::Ja) => format!("**❌ 失敗 {n} 件**"),
+    });
     out.push(String::new());
-    out.push("| 項目 | 結果 |".into());
+    out.push(l.pick("| Item | Result |", "| 項目 | 結果 |").into());
     out.push("|---|---|".into());
-    if let Some(l) = &s.lines {
-        out.push(format!("| 行 | {}({} / {}) |", pct(l.covered, l.total), l.covered, l.total));
+    if let Some(x) = &s.lines {
+        out.push(format!("| {} | {} |", l.pick("Lines", "行"), ratio(x.covered, x.total, "", l)));
     }
-    if let Some(f) = &s.functions {
-        out.push(format!("| 関数 | {}({} / {}) |", pct(f.covered, f.total), f.covered, f.total));
+    if let Some(x) = &s.functions {
+        out.push(format!("| {} | {} |", l.pick("Functions", "関数"), ratio(x.covered, x.total, "", l)));
     }
-    if let Some(b) = &s.branches {
-        out.push(format!("| 分岐 | {}({} / {}) |", pct(b.covered, b.total), b.covered, b.total));
+    if let Some(x) = &s.branches {
+        out.push(format!("| {} | {} |", l.pick("Branches", "分岐"), ratio(x.covered, x.total, "", l)));
     }
-    out.push(format!("| 観測した外部操作 | {ops} 件(ツール本体 {} 行、テストコード {} 行) |", tool.len(), captures.len() - tool.len()));
-    out.push(format!("| 注釈 | {} 件のうちテストで通ったもの {} 件(sink {} か所) |", s.annotations, s.covered, s.sinks));
+    let test_rows = captures.len() - tool.len();
+    out.push(match l {
+        Lang::En => format!("| Observed external operations | {ops} (the tool: {} rows, the test code: {test_rows} rows) |", tool.len()),
+        Lang::Ja => format!("| 観測した外部操作 | {ops} 件(ツール本体 {} 行、テストコード {test_rows} 行) |", tool.len()),
+    });
+    out.push(match l {
+        Lang::En => format!("| Annotations | the tests reached {} of {} ({} sinks) |", s.covered, s.annotations, s.sinks),
+        Lang::Ja => format!("| 注釈 | {} 件のうちテストで通ったもの {} 件(sink {} か所) |", s.annotations, s.covered, s.sinks),
+    });
     if s.cut_stacks > 0 {
-        out.push(format!("| スタック | {CUT_STACKS}: {} 件 |", s.cut_stacks));
+        out.push(match l {
+            Lang::En => format!("| Stacks | {}: {} |", cut_stacks(l), s.cut_stacks),
+            Lang::Ja => format!("| スタック | {}: {} 件 |", cut_stacks(l), s.cut_stacks),
+        });
     }
     if coverage.is_some() {
-        out.push(format!("| 除外 | {} か所(高 {}、要確認 {}、低 {}) |", excl.len(), by_risk("high"), by_risk("review"), by_risk("low")));
+        out.push(match l {
+            Lang::En => format!("| Exclusions | {} (high {}, check {}, low {}) |", excl.len(), by_risk("high"), by_risk("review"), by_risk("low")),
+            Lang::Ja => format!("| 除外 | {} か所(高 {}、要確認 {}、低 {}) |", excl.len(), by_risk("high"), by_risk("review"), by_risk("low")),
+        });
     }
     out.push(String::new());
 
     if !fails.is_empty() {
-        out.push("### 失敗".into());
+        out.push(l.pick("### Failures", "### 失敗").into());
         out.push(String::new());
-        out.push("| 判定 | 種類 | 宛先(例) | 発生箇所 | パッケージ | テスト(例) | 回数 |".into());
+        out.push(
+            l.pick(
+                "| Verdict | Kind | Target (example) | Origin | Package | Test (example) | Count |",
+                "| 判定 | 種類 | 宛先(例) | 発生箇所 | パッケージ | テスト(例) | 回数 |",
+            )
+            .into(),
+        );
         out.push("|---|---|---|---|---|---|---|".into());
         for f in fails.iter().take(40) {
             out.push(format!(
                 "| {}{} | {} | {} | {} | {} | {} | {} |",
-                rule_text(f.rule),
-                f.detail.as_ref().filter(|d| !d.is_empty()).map(|d| format!("({})", c(d))).unwrap_or_default(),
+                rule_text(f.rule, l),
+                f.detail.as_ref().filter(|d| !d.is_empty()).map(|d| paren(&c(d), false, l)).unwrap_or_default(),
                 f.kind.as_deref().unwrap_or(""),
                 code(f.targets.first().map(|s| s.as_str())),
-                code(place(&f.site, &f.origin, None).as_deref()),
+                code(place(&f.site, &f.origin, None, l).as_deref()),
                 cell(f.pkg.as_deref()),
                 cell(f.tests.first().map(|s| s.as_str())),
                 f.count
@@ -293,56 +426,70 @@ pub fn comment_markdown(tool_name: &str, root: &str, s: &Summary, findings: &[Fi
         }
         if fails.len() > 40 {
             out.push(String::new());
-            out.push(format!("ほか {} 件(report.html を参照)", fails.len() - 40));
+            out.push(match l {
+                Lang::En => format!("{} more (see report.html)", fails.len() - 40),
+                Lang::Ja => format!("ほか {} 件(report.html を参照)", fails.len() - 40),
+            });
         }
         out.push(String::new());
     }
     // Where the coverage falls short
     let short: Vec<&FileCoverage> = coverage.unwrap_or(&[]).iter().filter(|cv| !cv.uncovered.is_empty() || !cv.missed.is_empty()).collect();
     if !short.is_empty() {
-        out.push("### 通らなかったところ".into());
+        out.push(l.pick("### Not reached", "### 通らなかったところ").into());
         out.push(String::new());
-        out.push("| ファイル | 行 | 関数 | 分岐 | 通らなかった処理 |".into());
+        out.push(l.pick("| File | Lines | Functions | Branches | Code that never ran |", "| ファイル | 行 | 関数 | 分岐 | 通らなかった処理 |").into());
         out.push("|---|---|---|---|---|".into());
         for cv in short {
             let list: Vec<String> =
-                cv.missed.iter().take(5).map(|m| format!("{}:{} {}", m.line, m.col, m.risk.as_ref().map_or("", |r| risk_text(r.level)))).collect();
+                cv.missed.iter().take(5).map(|m| format!("{}:{} {}", m.line, m.col, m.risk.as_ref().map_or("", |r| risk_text(r.level, l)))).collect();
+            let more = cv.missed.len().saturating_sub(5);
             out.push(format!(
                 "| {} | {} | {} | {} | {}{} |",
                 code(Some(&relative(root, &cv.file))),
                 pct(cv.covered, cv.lines),
                 pct(cv.functions.covered, cv.functions.total),
                 pct(cv.branches.covered, cv.branches.total),
-                list.join("、"),
-                if cv.missed.len() > 5 { format!(" ほか {}", cv.missed.len() - 5) } else { String::new() }
+                list.join(l.pick(", ", "、")),
+                match (more, l) {
+                    (0, _) => String::new(),
+                    (n, Lang::En) => format!(", {n} more"),
+                    (n, Lang::Ja) => format!(" ほか {n}"),
+                }
             ));
         }
         out.push(String::new());
     }
     if !unconfirmed.is_empty() {
-        out.push(format!("<details><summary>記録で確かめられなかった注釈({} 件)</summary>", unconfirmed.len()));
+        out.push(match l {
+            Lang::En => format!("<details><summary>Annotations the records could not confirm ({})</summary>", unconfirmed.len()),
+            Lang::Ja => format!("<details><summary>記録で確かめられなかった注釈({} 件)</summary>", unconfirmed.len()),
+        });
         out.push(String::new());
-        out.push("| 注釈 | 種類 | 状態 |".into());
+        out.push(l.pick("| Annotation | Kind | State |", "| 注釈 | 種類 | 状態 |").into());
         out.push("|---|---|---|".into());
         for f in &unconfirmed {
-            out.push(format!("| {} | {} | {} |", code(f.site.as_deref()), f.kind.as_deref().unwrap_or(""), rule_text(f.rule)));
+            out.push(format!("| {} | {} | {} |", code(f.site.as_deref()), f.kind.as_deref().unwrap_or(""), rule_text(f.rule, l)));
         }
         out.push(String::new());
         out.push("</details>".into());
         out.push(String::new());
     }
-    out.push(format!("<details><summary>ツール本体の外部操作({} 行、許可されたものを含む)</summary>", tool.len()));
+    out.push(match l {
+        Lang::En => format!("<details><summary>External operations of the tool ({} rows, the allowed ones included)</summary>", tool.len()),
+        Lang::Ja => format!("<details><summary>ツール本体の外部操作({} 行、許可されたものを含む)</summary>", tool.len()),
+    });
     out.push(String::new());
-    out.push("| 可否 | 根拠 | 種類 | 操作 | 発生箇所 | 回数 |".into());
+    out.push(l.pick("| Verdict | Reason | Kind | Operation | Origin | Count |", "| 可否 | 根拠 | 種類 | 操作 | 発生箇所 | 回数 |").into());
     out.push("|---|---|---|---|---|---|".into());
     for x in &tool {
         out.push(format!(
             "| {} | {} | {} | {} | {} | {} |",
-            x.rule.map(|r| format!("❌ {}", rule_text(r))).unwrap_or_else(|| "許可".into()),
-            c(&x.basis),
+            x.rule.map(|r| format!("❌ {}", rule_text(r, l))).unwrap_or_else(|| l.pick("allowed", "許可").into()),
+            c(&basis_text(&x.basis, l)),
             x.kind,
             c(&x.ops.join(", ")),
-            code(place(&x.site, &x.origin, x.process.as_deref()).as_deref()),
+            code(place(&x.site, &x.origin, x.process.as_deref(), l).as_deref()),
             x.count
         ));
     }
@@ -351,12 +498,15 @@ pub fn comment_markdown(tool_name: &str, root: &str, s: &Summary, findings: &[Fi
     out.push(String::new());
     let risky: Vec<&(String, &crate::coverage::Ignored)> = excl.iter().filter(|(_, g)| g.risk.as_ref().is_some_and(|r| r.level != "low")).collect();
     if !risky.is_empty() {
-        out.push(format!("<details><summary>除外のうち「高」「要確認」({} か所)</summary>", risky.len()));
+        out.push(match l {
+            Lang::En => format!("<details><summary>Exclusions classified \"high\" or \"check\" ({})</summary>", risky.len()),
+            Lang::Ja => format!("<details><summary>除外のうち「高」「要確認」({} か所)</summary>", risky.len()),
+        });
         out.push(String::new());
-        out.push("| 分類 | 場所 | 除外の理由 |".into());
+        out.push(l.pick("| Classification | Location | Reason for the exclusion |", "| 分類 | 場所 | 除外の理由 |").into());
         out.push("|---|---|---|".into());
         for (file, g) in &risky {
-            out.push(format!("| {} | {} | {} |", risk_text(g.risk.as_ref().unwrap().level), code(Some(&format!("{file}:{}", g.line))), c(&g.reason)));
+            out.push(format!("| {} | {} | {} |", risk_text(g.risk.as_ref().unwrap().level, l), code(Some(&format!("{file}:{}", g.line))), c(&g.reason)));
         }
         out.push(String::new());
         out.push("</details>".into());
@@ -365,7 +515,7 @@ pub fn comment_markdown(tool_name: &str, root: &str, s: &Summary, findings: &[Fi
     let text = out.join("\n");
     let u: Vec<u16> = text.encode_utf16().collect();
     if u.len() > LIMIT {
-        String::from_utf16_lossy(&u[..LIMIT]) + "\n\n…(長すぎるので省略。report.html を参照)\n"
+        String::from_utf16_lossy(&u[..LIMIT]) + l.pick("\n\n… (cut: too long; see report.html)\n", "\n\n…(長すぎるので省略。report.html を参照)\n")
     } else {
         text
     }
@@ -397,6 +547,7 @@ fn escape_html(s: &str) -> String {
 }
 
 /// The data the page shows (embedded as JSON)
+#[allow(clippy::too_many_arguments)]
 pub fn html_data(
     root: &str,
     summary: &Summary,
@@ -405,6 +556,7 @@ pub fn html_data(
     coverage: Option<&[FileCoverage]>,
     lint: &LintResult,
     generated_at: &str,
+    lang: Lang,
 ) -> Value {
     let files: Vec<Value> = coverage
         .unwrap_or(&[])
@@ -453,21 +605,32 @@ pub fn html_data(
         })
         .collect();
     let mut rule = Map::new();
-    for (k, v) in RULES {
-        rule.insert(k.into(), Value::String(v.into()));
+    for (k, en, ja) in RULES {
+        rule.insert(k.into(), Value::String(lang.pick(en, ja).into()));
     }
     let mut class_rule = Map::new();
-    for (k, v) in CLASS_RULE_TEXT {
-        class_rule.insert(k.into(), Value::String(v.into()));
+    for (k, en, ja) in CLASS_RULE_TEXT {
+        class_rule.insert(k.into(), Value::String(lang.pick(en, ja).into()));
     }
+    // The reason each operation was allowed, in the language of the page (`basis` stays as in report.json)
+    let captures: Vec<Value> = captures
+        .iter()
+        .map(|c| {
+            let mut v = serde_json::to_value(c).unwrap();
+            v.as_object_mut().unwrap().insert("basisText".into(), Value::String(basis_text(&c.basis, lang)));
+            v
+        })
+        .collect();
+    let risk = |level| Value::String(risk_text(level, lang).into());
     json!({
+        "lang": lang.tag(),
         "tool": basename(root),
         "generatedAt": generated_at,
         "summary": summary,
         "findings": findings,
         "captures": captures,
         "files": files,
-        "text": { "rule": rule, "classRule": class_rule, "risk": { "high": "高", "review": "要確認", "low": "低" } },
+        "text": { "rule": rule, "classRule": class_rule, "risk": { "high": risk("high"), "review": risk("review"), "low": risk("low") } },
     })
 }
 
@@ -475,8 +638,9 @@ pub fn render_html(data: &Value) -> String {
     // JSON inside <script>: "<" escaped so that no "</script>" in the data can end the element
     let json = serde_json::to_string(data).unwrap().replace('<', "\\u003c");
     let tool = data["tool"].as_str().unwrap_or("");
+    let lang = data["lang"].as_str().unwrap_or("en");
     format!(
-        "<!doctype html>\n<html lang=\"ja\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>pawtrail: {}</title>\n<style>\n{REPORT_CSS}\n</style>\n</head>\n<body>\n<div id=\"app\"></div>\n<script type=\"application/json\" id=\"data\">{json}</script>\n<script>\n{REPORT_JS}\n</script>\n</body>\n</html>\n",
+        "<!doctype html>\n<html lang=\"{lang}\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>pawtrail: {}</title>\n<style>\n{REPORT_CSS}\n</style>\n</head>\n<body>\n<div id=\"app\"></div>\n<script type=\"application/json\" id=\"data\">{json}</script>\n<script>\n{REPORT_JS}\n</script>\n</body>\n</html>\n",
         escape_html(tool)
     )
 }
