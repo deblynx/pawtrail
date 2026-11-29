@@ -1,0 +1,112 @@
+{
+  "findings": [
+    {
+      "rule": "unhooked-not-allowed",
+      "fail": true,
+      "source": "strace",
+      "kind": "fs.write",
+      "op": "openat",
+      "process": "node -e x",
+      "targets": [
+        "{home}/x"
+      ],
+      "tests": [],
+      "count": 1,
+      "calls": [
+        {
+          "target": "{home}/x",
+          "params": "openat(AT_FDCWD</r>, \"/home/u/x\", O_WRONLY|O_CREAT, 0666)",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "rule": "uncovered",
+      "fail": false,
+      "kind": "net",
+      "targets": [],
+      "site": "src/a.mts:19",
+      "tests": [],
+      "count": 1,
+      "detail": "*"
+    },
+    {
+      "rule": "uncovered",
+      "fail": false,
+      "kind": "exec",
+      "targets": [],
+      "site": "src/a.mts:29",
+      "tests": [],
+      "count": 1,
+      "detail": "git"
+    },
+    {
+      "rule": "uncovered",
+      "fail": false,
+      "kind": "fs.write",
+      "targets": [],
+      "site": "src/a.mts:9",
+      "tests": [],
+      "count": 1,
+      "detail": "{tmp}/out/**"
+    }
+  ],
+  "captures": [
+    {
+      "source": "strace",
+      "rule": "unhooked-not-allowed",
+      "basis": "",
+      "kind": "fs.write",
+      "process": "node -e x",
+      "ok": false,
+      "ops": [
+        "openat"
+      ],
+      "targets": [
+        "{home}/x"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "{home}/x",
+          "params": "openat(AT_FDCWD</r>, \"/home/u/x\", O_WRONLY|O_CREAT, 0666)",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "source": "strace",
+      "basis": "allow.unhooked",
+      "kind": "exec",
+      "process": "tool",
+      "ok": true,
+      "ops": [
+        "execve"
+      ],
+      "targets": [
+        "/usr/bin/node"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "/usr/bin/node",
+          "params": "execve(\"/usr/bin/node\", [\"node\", \"-e\", \"x\"], 0x0 /* 3 vars */)",
+          "count": 1
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "hookEvents": 0,
+    "straceEvents": 2,
+    "processes": 2,
+    "hookedProcesses": 0,
+    "sinks": 1,
+    "annotations": 3,
+    "covered": 0
+  }
+}

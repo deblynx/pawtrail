@@ -1,0 +1,58 @@
+{
+  "findings": [
+    {
+      "rule": "uncovered",
+      "fail": false,
+      "kind": "net",
+      "targets": [],
+      "site": "src/a.mts:19",
+      "tests": [],
+      "count": 1,
+      "detail": "*"
+    },
+    {
+      "rule": "uncovered",
+      "fail": false,
+      "kind": "exec",
+      "targets": [],
+      "site": "src/a.mts:29",
+      "tests": [],
+      "count": 1,
+      "detail": "git"
+    }
+  ],
+  "captures": [
+    {
+      "source": "js",
+      "basis": "annotation src/a.mts:9",
+      "kind": "fs.write",
+      "site": "src/a.mts:10",
+      "ok": true,
+      "ops": [
+        "writeFile"
+      ],
+      "targets": [
+        "{tmp}/out/a"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "{tmp}/out/a",
+          "params": "writeFile()",
+          "count": 1
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "hookEvents": 1,
+    "straceEvents": 0,
+    "processes": 0,
+    "hookedProcesses": 1,
+    "sinks": 1,
+    "annotations": 3,
+    "covered": 1
+  }
+}

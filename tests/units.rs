@@ -151,6 +151,41 @@ async fn f() { std::fs::write("f", "x").unwrap(); }
     assert_eq!(l.issues.len(), 2, "both need an annotation");
 }
 
+/// The same, nested: negations of all and any, an impl compiled for tests only; and what comes after test code is not
+/// (an extern block after a test is a sink); annotations in test code are not checked, outside they are
+#[test]
+fn rust_test_code_nested_and_what_follows_it() {
+    let src = r#"
+#[cfg(not(all(not(test))))]
+fn g() { std::fs::write("g", "x").unwrap(); }
+#[cfg(any(test, all(test, unix)))]
+fn h() { std::fs::write("h", "x").unwrap(); }
+struct S;
+#[cfg(test)]
+impl S { fn i() { std::fs::write("i", "x").unwrap(); } }
+#[test]
+fn t() {
+    // pawtrail: fs.write {tmp}/**
+    std::fs::write("t", "x").unwrap();
+}
+extern "C" {}
+// pawtrail: fs.write {tmp}/**
+fn k() { std::fs::write("k", "x").unwrap(); }
+"#;
+    let l = pawtrail::lint_rs::lint_file("/r/src/a.rs", src);
+    let sinks: Vec<(usize, &str)> = l.sinks.iter().map(|s| (s.line, s.api.as_str())).collect();
+    assert_eq!(sinks, [(14, "extern \"C\""), (16, "std::fs::write")], "the sinks outside test code");
+    let issues: Vec<String> = l.issues.iter().map(|i| format!("{}: {}", i.line, i.message)).collect();
+    assert_eq!(
+        issues,
+        [
+            r#"15: pawtrail: the reason is missing (write it after " -- ")"#,
+            "14: extern \"C\" (dynamic) has no pawtrail annotation",
+            "16: std::fs::write (fs.write) has no pawtrail annotation",
+        ]
+    );
+}
+
 #[test]
 fn secrets_in_call_arguments_are_masked() {
     use pawtrail::util::redact;
@@ -203,6 +238,18 @@ fn secrets_in_call_arguments_are_masked() {
     assert_eq!(
         pawtrail::util::redact_value(&serde_json::json!(["true", ["--password", "-DASH_SECRET"]])),
         serde_json::json!(["true", ["--password", "<secret>"]])
+    );
+    // Fields named like a secret or data, as the hook masks them (a record it did not write: older, or made by hand); what
+    // the hook masked already is kept, not measured again
+    assert_eq!(
+        pawtrail::util::redact_value(&serde_json::json!([{
+            "password": "hunter2", "apiToken": "日本", "Input": "stdin", "key": { "a": 1 }, "cert": 3, "auth": null,
+            "secret": "<7 characters>", "cwd": "/x", "nested": { "db_password": "pw", "mode": 420 }
+        }])),
+        serde_json::json!([{
+            "password": "<7 characters>", "apiToken": "<2 characters>", "Input": "<5 characters>", "key": "<key>", "cert": "<cert>",
+            "auth": null, "secret": "<7 characters>", "cwd": "/x", "nested": { "db_password": "<2 characters>", "mode": 420 }
+        }])
     );
     // A long command: masked before strace's arguments are cut to 300 characters; a string that was cut is left out
     let long = format!(
@@ -304,6 +351,31 @@ fs.unlinkSync(p);
     );
 }
 
+/// An annotation on its own line covers the next code line's largest statement, over comments and blank lines between;
+/// with only comments after it, it covers nothing
+#[test]
+fn lint_annotations_skip_comments_and_take_the_largest_statement() {
+    let src = "import fs from 'node:fs';
+// pawtrail: fs.write {tmp}/** -- over the comments and the blank line
+// more words
+/* and more */
+
+fs.writeFileSync(p, 'x');
+// pawtrail: fs.write {tmp}/** -- the largest statement on the line, not the first
+f(); g(
+  1,
+  fs.rmSync(p));
+// pawtrail: fs.write {tmp}/** -- nothing after it
+// the end
+";
+    let (_, annotations, issues) = lint_file("/r/x.mts", src);
+    assert_eq!(annotations.iter().map(|a| (a.line, a.start, a.end)).collect::<Vec<_>>(), [(2, 6, 6), (7, 8, 10), (11, 14, 14)]);
+    assert_eq!(
+        issues.iter().map(|i| format!("{}: {}", i.line, i.message)).collect::<Vec<_>>(),
+        ["11: pawtrail: fs.write annotation does not cover any fs.write operation (lines 14-14)"]
+    );
+}
+
 fn file_url(p: &str) -> String {
     format!("file://{p}")
 }
@@ -334,7 +406,74 @@ fn coverage_nested_ranges_lines_merged_across_processes() {
     assert_eq!((c[1].lines, c[1].covered, c[1].not_loaded), (1, 0, true));
     assert_eq!(line_ranges(&[1, 2, 3, 7, 9, 10], 12, Lang::En), "1-3, 7, 9-10");
     assert_eq!(line_ranges(&[1, 3, 5], 2, Lang::En), "1, 3, … (1 more)");
+    assert_eq!(line_ranges(&[1, 3], 2, Lang::En), "1, 3", "exactly as many as shown: nothing more");
     assert_eq!(line_ranges(&[1, 3, 5], 2, Lang::Ja), "1, 3, …(ほか 1 箇所)");
+}
+
+/// Where the code of a block that never ran starts (past spaces, braces and comments, but not into a regex or a
+/// product), how its line is quoted, which ranges are nothing to run, and the exclusions of several lines
+#[test]
+fn coverage_where_the_code_of_a_missed_block_starts() {
+    let dir = TempDir::new("pawtrail-cov-");
+    let src = dir.path("a.mts");
+    let long = format!("if (a) {{ {}", "z".repeat(100));
+    let text = [
+        "function f() {}",            // 1: a function at the very start of the file
+        "g((x));",                    // 2: a branch right after a parenthesis
+        "if (a) { /re/.test(s); }",   // 3: a regex is code, not a comment
+        "if (a) { a*b; }",            // 4: a product is not a comment
+        "if (a) { /*/ x */ y(); }",   // 5: `/*/` opens a comment, it does not close one
+        "function h() { return 1; }", // 6: after the return, nothing to run
+        long.as_str(),                // 7: a line of 100 characters from its code on: quoted whole
+        "// coverage: ignore next 2 -- two lines",
+        "k();",
+        "k();",
+        "k();",
+        "// coverage: ignore stop",
+        "",
+    ]
+    .join("\n");
+    std::fs::write(&src, &text).unwrap();
+    let at = |line: usize, snippet: &str| {
+        let start: usize = text.split('\n').take(line - 1).map(|l| l.len() + 1).sum();
+        start + text.split('\n').nth(line - 1).unwrap().find(snippet).unwrap()
+    };
+    let block = |line: usize, from: &str, len: usize| json!({ "startOffset": at(line, from), "endOffset": at(line, from) + len, "count": 0 });
+    let functions = vec![
+        json!({ "functionName": "", "ranges": [{ "startOffset": 0, "endOffset": text.len(), "count": 1 }] }),
+        json!({ "functionName": "f", "ranges": [{ "startOffset": 0, "endOffset": 15, "count": 0 }] }),
+        json!({ "functionName": "", "ranges": [
+            { "startOffset": 0, "endOffset": text.len(), "count": 1 },
+            block(2, "x", 1),
+            block(3, "{", 17),
+            block(4, "{", 8),
+            block(5, "{", 17),
+            block(7, "{", 102),
+        ] }),
+        json!({ "functionName": "h", "ranges": [
+            { "startOffset": at(6, "function"), "endOffset": at(6, "function") + 26, "count": 1 },
+            block(6, " }", 2),
+        ] }),
+    ];
+    std::fs::create_dir(dir.path("cov")).unwrap();
+    std::fs::write(dir.path("cov/1.json"), json!({ "result": [{ "url": file_url(&src), "functions": functions }] }).to_string()).unwrap();
+    let c = &collect_coverage(&dir.path("cov"), &[src])[0];
+    let missed: Vec<(usize, usize, &str, &str)> = c.missed.iter().map(|m| (m.line, m.col, m.kind, m.code.as_str())).collect();
+    assert_eq!(
+        missed,
+        [
+            (1, 1, "function", "function f() {}"),
+            (2, 4, "branch", "x));"),
+            (3, 10, "branch", "/re/.test(s); }"),
+            (4, 10, "branch", "a*b; }"),
+            (5, 19, "branch", "y(); }"),
+            (7, 10, "branch", &"z".repeat(100)[..]),
+        ]
+    );
+    let ignored: Vec<(usize, Vec<usize>)> = c.ignored.iter().map(|g| (g.line, g.lines.clone())).collect();
+    assert_eq!(ignored, [(8, vec![9, 10])]);
+    let problems: Vec<(usize, &str)> = c.problems.iter().map(|p| (p.line, p.message.as_str())).collect();
+    assert_eq!(problems, [(12, "coverage: ignore stop without start")]);
 }
 
 #[test]
@@ -866,6 +1005,18 @@ fn lint_every_form_of_sink() {
         ("const { promises } = require('node:fs');\npromises.rm('a');", &[("fs.write", "fs/promises.rm")]),
         ("import fs from 'fs';\nconst s = fs.createWriteStream('a');", &[("fs.write", "fs.createWriteStream")]),
         ("import fs from 'fs';\nfs.futimesSync(3, 0, 0);", &[("fs.write", "fs.futimesSync")]),
+        ("const fs = require(`fs`);\nfs.rmSync('a');", &[("fs.write", "fs.rmSync")]),
+        ("const { writeFileSync: w = null } = require('fs');\nw('a', 'b');", &[("fs.write", "fs.writeFileSync")]),
+        ("const { writeFileSync = null } = require('fs');\nwriteFileSync('a', 'b');", &[("fs.write", "fs.writeFileSync")]),
+        // a sink passed around is one, in a shorthand property too
+        ("import { writeFile } from 'fs';\nconst o = { w: writeFile };", &[("fs.write", "fs.writeFile")]),
+        ("import { writeFile } from 'fs';\nconst o = { writeFile };", &[("fs.write", "fs.writeFile")]),
+        // what is not a require of a module, or not fs.promises
+        ("const fs = load('fs');\nfs.rmSync('a');", &[]),
+        ("const fs = require('fs', 1);\nfs.rmSync('a');", &[("dynamic", "require(computed)")]),
+        ("const m = require(`${name}`);", &[("dynamic", "require(computed)")]),
+        ("const o = {};\no.promises.writeFile('a', 'b');", &[]),
+        ("import fs from 'fs';\nfs.other.writeFile('a', 'b');", &[]),
         // open: only with flags that write
         ("import fs from 'fs';\nfs.openSync('a', 'w');", &[("fs.write", "fs.openSync")]),
         ("import fs from 'fs';\nfs.openSync('a', flags);", &[("fs.write", "fs.openSync")]),
@@ -878,6 +1029,8 @@ fn lint_every_form_of_sink() {
         ("import { execFile } from 'node:child_process';\nexecFile('git');", &[("exec", "child_process.execFile")]),
         ("import net from 'net';\nnet.connect(80);\nconst s = new net.Socket();", &[("net", "net.connect"), ("net", "net.Socket")]),
         ("import http from 'http';\nhttp.get('http://x');", &[("net", "http.get")]),
+        ("import tls from 'tls';\ntls.connect(443);\nnew tls.TLSSocket(s);", &[("net", "tls.connect"), ("net", "tls.TLSSocket")]),
+        ("import http2 from 'node:http2';\nhttp2.connect('https://x');", &[("net", "http2.connect")]),
         ("import dgram from 'dgram';\ndgram.createSocket('udp4');", &[("net", "dgram.createSocket")]),
         ("import { Worker } from 'worker_threads';\nnew Worker('./w.js');", &[("worker", "worker_threads.Worker")]),
         ("import vm from 'vm';\nvm.runInNewContext('1');", &[("dynamic", "vm.runInNewContext")]),
@@ -898,6 +1051,12 @@ fn lint_every_form_of_sink() {
         ("function f(fs) {\n  fs.writeFileSync('a', 'b');\n}", &[]),
         ("const fetch = myFetch;\nfetch('http://x');", &[]),
         ("function eval2() {}\nfunction fetch() {}\nfetch('x');", &[]),
+        ("function f(fetch) {\n  fetch('http://x');\n}", &[]),
+        // a function expression's name is its own, not a declaration around it
+        ("const f = function fetch() {};\nfetch('http://x');", &[("net", "fetch")]),
+        // a global passed as an argument is not called; another object's fetch is not the global
+        ("run(fetch);\nnew Thing(WebSocket);", &[]),
+        ("api.fetch('x');\nglobalThis.setTimeout(f);", &[]),
         // comments, strings and types
         ("// fs.writeFileSync('a', 'b')\nconst s = 'fs.writeFileSync(\"a\")';", &[]),
         ("import type { WriteStream } from 'fs';\nlet w: WriteStream;", &[]),
@@ -1050,4 +1209,204 @@ fn coverage_finds_the_first_code_past_comments() {
     assert_eq!(c.executable, [1, 2, 4, 9, 10, 12, 14]);
     // (line 14 ran: "export const g =" runs when the module loads, only the function did not)
     assert_eq!(c.uncovered, [4, 10]);
+}
+
+/// What strace's lines may hold that looks like their structure: a ")" and " = " in a quoted file name, a quote in it,
+/// a "(" in the directory of a binary in a stack; a clone that failed starts no process; long arguments are cut at 300
+/// characters, exactly
+#[test]
+fn strace_lines_with_structure_in_their_strings() {
+    let long = "a".repeat(400);
+    let exact = "b".repeat(300 - r#"AT_FDCWD</w>, "/w/", O_WRONLY|O_CREAT, 0666"#.len());
+    let log = [
+        r#"1  execve("/usr/bin/node", ["node"], 0x0 /* 3 vars */) = 0"#.to_string(),
+        r#"1  openat(AT_FDCWD</w>, "/w/a) = 3", O_WRONLY|O_CREAT, 0666) = 4</w/a) = 3>"#.to_string(),
+        r#"1  openat(AT_FDCWD</w>, "/w/q\"x", O_WRONLY|O_CREAT, 0666) = 4</w/q\"x>"#.to_string(),
+        " > /opt/a(b)/tool(f+0x1) [0x10]".to_string(),
+        r#"1  clone(child_stack=NULL, flags=SIGCHLD) = -1 EAGAIN (Resource temporarily unavailable)"#.to_string(),
+        format!(r#"1  openat(AT_FDCWD</w>, "/w/{long}", O_WRONLY|O_CREAT, 0666) = 4"#),
+        format!(r#"1  openat(AT_FDCWD</w>, "/w/{exact}", O_WRONLY|O_CREAT, 0666) = 4"#),
+    ]
+    .join("\n");
+    let r = parse_strace(&log, "/w");
+    let targets: Vec<&str> = r.events.iter().map(|e| e.target.as_str()).collect();
+    assert_eq!(&targets[..2], ["/w/a) = 3", "/w/q\"x"]);
+    assert_eq!(r.events[1].stack.iter().map(|s| (s.binary.as_str(), s.offset)).collect::<Vec<_>>(), [("/opt/a(b)/tool", 0x10)]);
+    assert_eq!(r.procs.len(), 1, "the failed clone started nothing");
+    assert_eq!(r.events[2].args.chars().count(), 301, "cut at 300, and the ellipsis");
+    assert!(r.events[2].args.ends_with('…'));
+    assert_eq!(r.events[3].args.chars().count(), 300, "300 is not cut: {}", r.events[3].args);
+}
+
+/// Runtime frames: node: modules and relative names (no path) are the runtime's, absolute paths are code
+#[test]
+fn stack_internal_frames() {
+    use pawtrail::stack::is_internal;
+    assert!(is_internal("node:fs") && is_internal("internal/fs/utils.js") && is_internal("evalmachine.<anonymous>"));
+    assert!(!is_internal("/r/src/a.mts"));
+}
+
+/// file: URLs with an encoded slash are not a path (Node refuses them), in either case
+#[test]
+fn file_urls_with_an_encoded_slash() {
+    use pawtrail::util::file_url_to_path;
+    assert_eq!(file_url_to_path("file:///a%2fb"), None);
+    assert_eq!(file_url_to_path("file:///a%2Fb"), None);
+    assert_eq!(file_url_to_path("file:///a%41b").as_deref(), Some("/aAb"));
+}
+
+/// The page's title holds the tool's name (its directory's): escaped. The excluded lines' code is in the page's data
+#[test]
+fn html_title_escaped_and_the_excluded_code() {
+    use pawtrail::coverage::Ignored;
+    let dir = TempDir::new("pawtrail-html-");
+    let root = dir.path("<b>&\"x");
+    std::fs::create_dir_all(format!("{root}/src")).unwrap();
+    let src = format!("{root}/src/a.mts");
+    std::fs::write(&src, "const a = 1;\nif (x) {\n  other();\n}\n").unwrap();
+    let coverage = vec![FileCoverage {
+        file: src.clone(),
+        lines: 4,
+        covered: 2,
+        uncovered: vec![],
+        executable: vec![1, 2, 3],
+        not_loaded: false,
+        ignored: vec![Ignored { line: 2, lines: vec![2, 3], reason: "r".into(), risk: None }],
+        problems: vec![],
+        functions: Counts { total: 0, covered: 0 },
+        branches: Counts { total: 0, covered: 0 },
+        missed: vec![],
+    }];
+    let lint = LintResult { files: vec![src], ..Default::default() };
+    let data = report::html_data(&root, &summary(), &[], &[], Some(&coverage), &lint, "1970-01-01T00:00:00.000Z", Lang::En);
+    assert_eq!(data["files"][0]["ignored"][0]["code"], "if (x) {\n  other();");
+    let page = report::render_html(&data);
+    assert!(page.contains("<title>pawtrail: &lt;b&gt;&amp;&quot;x</title>"), "{}", &page[..300]);
+}
+
+/// Paths as strace reports them: links resolved in the part that exists, the missing tail kept; an entry's own path
+/// (real_dir) resolves its directory only, so a link is the link, not what it points to
+#[test]
+fn paths_resolved_like_the_kernel() {
+    use pawtrail::verify::{canon, real_dir, real_path};
+    let dir = TempDir::new("pawtrail-paths-");
+    std::fs::create_dir_all(dir.path("real/sub")).unwrap();
+    std::os::unix::fs::symlink(dir.path("real/sub"), dir.path("link")).unwrap();
+    let d = &dir.0;
+    // canon: the existing part resolved (here: all of it, then a missing tail)
+    assert_eq!(canon(&format!("{d}/link")), format!("{d}/real/sub"));
+    assert_eq!(canon(&format!("{d}/link/missing/x")), format!("{d}/real/sub/missing/x"));
+    assert_eq!(canon("/"), "/");
+    // real_path: the link, then `..` after it (the kernel's order), also below a missing part
+    assert_eq!(real_path(&format!("{d}/link/../x")), format!("{d}/real/x"));
+    assert_eq!(real_path(&format!("{d}/link/missing/../y")), format!("{d}/real/sub/y"));
+    assert_eq!(real_path(&format!("{d}/link/missing/./y")), format!("{d}/real/sub/missing/y"));
+    assert_eq!(real_path("/no-such-dir-pawtrail/x"), "/no-such-dir-pawtrail/x");
+    // real_dir: the entry itself (a link stays the link); its directory resolved
+    assert_eq!(real_dir(&format!("{d}/link")), format!("{d}/link"));
+    assert_eq!(real_dir(&format!("{d}/link/new")), format!("{d}/real/sub/new"));
+    assert_eq!(real_dir(&format!("{d}/link/..")), format!("{d}/real"));
+    assert_eq!(real_dir(&format!("{d}/link/.")), format!("{d}/real/sub"));
+}
+
+/// The pattern variables: the built-in ones first, in their order; the user's after them, each expanded with the ones
+/// before it; a user variable may not take a built-in's name. {node} is the node on PATH, links resolved
+#[test]
+fn variables_built_in_then_the_users() {
+    let root = format!("{}/tests/fixtures/good", common::root());
+    let mut config = pawtrail::config::load_config(&root).unwrap();
+    config.vars = vec![("data".into(), "{root}/data".into()), ("sub".into(), "{data}/s".into())];
+    let v = pawtrail::verify::default_vars(&config, "/tmp", "/tmp/c").unwrap();
+    let names: Vec<&str> = v.list.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(names, ["tmp", "coverage", "cwd", "root", "home", "node", "hosttmp", "data", "sub"]);
+    assert_eq!(v.list[0].1, pawtrail::verify::canon("/tmp"));
+    assert_eq!(v.map["sub"], format!("{}/data/s", config.root));
+    assert_eq!(v.list.last().unwrap().1, format!("{}/data/s", config.root));
+    config.vars = vec![("home".into(), "/x".into())];
+    let e = pawtrail::verify::default_vars(&config, "/tmp", "/tmp/c").err().unwrap().to_string();
+    assert!(e.contains("vars.home is a built-in variable"), "{e}");
+    if let Ok(o) = std::process::Command::new("sh").args(["-c", "command -v node"]).output() {
+        let found = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        if !found.is_empty() {
+            assert_eq!(pawtrail::verify::node_path(), std::fs::canonicalize(&found).unwrap().to_string_lossy());
+        }
+    }
+}
+
+/// The classification of code that never ran, by the rules in classify.rs, on the shapes the TypeScript corpus lacks: empty
+/// functions of every form (exported, default, getters, methods), an arrow's expression body without its parameters,
+/// `delete`, calls inside a throw and after it, a `new` of an Error; and a range past the end of the text (coverage of an
+/// older version of the file) is clamped, not a crash
+#[test]
+fn classification_of_shapes_the_corpus_lacks() {
+    use pawtrail::coverage::Ignored;
+    fn run(src: &str, missed: &[(&'static str, &str)], ignored: &[Vec<usize>], past_end: usize) -> (Vec<String>, Vec<String>) {
+        let file = "/r/src/a.mts".to_string();
+        let (sinks, _, _) = lint_file(&file, src);
+        let mut c = FileCoverage {
+            file: file.clone(),
+            lines: 0,
+            covered: 0,
+            uncovered: vec![],
+            executable: vec![],
+            not_loaded: false,
+            ignored: ignored.iter().map(|l| Ignored { line: 0, lines: l.clone(), reason: String::new(), risk: None }).collect(),
+            problems: vec![],
+            functions: Counts { total: 0, covered: 0 },
+            branches: Counts { total: 0, covered: 0 },
+            missed: missed
+                .iter()
+                .map(|(kind, snip)| {
+                    let s = src.find(snip).unwrap();
+                    Missed { line: 0, col: 0, kind, name: None, code: String::new(), start: s, end: s + snip.len() + past_end, risk: None }
+                })
+                .collect(),
+        };
+        let texts: HashMap<String, String> = [(file, src.to_string())].into();
+        classify(std::slice::from_mut(&mut c), &LintResult { sinks, ..Default::default() }, &texts);
+        let r = |k: &Option<pawtrail::coverage::Risk>| k.as_ref().map(|k| format!("{} {}", k.level, k.rule)).unwrap();
+        (c.missed.iter().map(|m| r(&m.risk)).collect(), c.ignored.iter().map(|g| r(&g.risk)).collect())
+    }
+    let src = "export function e() {}
+export default function d() {}
+const o = { get x() {}, m() {}, a: 1 };
+const f = (a = g()) => 1;
+function t(x) {
+  if (x) { delete o.a; }
+  if (x) { throw new Error(g()); }
+  if (x) { if (x) throw new Error('a'); h(); }
+  if (x) { throw new TypeError(String(x)); }
+}
+";
+    let (missed, ignored) = run(
+        src,
+        &[
+            ("function", "export function e() {}"),
+            ("function", "export default function d() {}"),
+            ("function", "get x() {}"),
+            ("function", "m() {}"),
+            ("function", "(a = g()) => 1"),
+            ("branch", "{ delete o.a; }"),
+            ("branch", "{ throw new Error(g()); }"),
+            ("branch", "{ if (x) throw new Error('a'); h(); }"),
+            ("branch", "{ throw new TypeError(String(x)); }"),
+        ],
+        &[vec![6], vec![7], vec![8]],
+        0,
+    );
+    assert_eq!(missed, ["low empty", "low empty", "low empty", "low empty", "low value", "review state", "low throw", "review call", "low throw"]);
+    assert_eq!(ignored, ["review state", "low throw", "review call"]);
+    assert_eq!(
+        run("function z() { k(); }\n", &[("function", "function z() { k(); }")], &[vec![1, 2, 3]], 50),
+        (vec!["review call".into()], vec!["review call".into()])
+    );
+}
+
+/// JSX is read in .js, .mjs and .cjs files, as TypeScript reads them
+#[test]
+fn jsx_in_javascript_files() {
+    for ext in ["js", "mjs", "cjs"] {
+        let (sinks, _, issues) = lint_file(&format!("/r/src/a.{ext}"), "import fs from 'fs';\nconst x = <div>{fs.rmSync('a')}</div>;\n");
+        assert_eq!(sinks.iter().map(|s| s.api.as_str()).collect::<Vec<_>>(), ["fs.rmSync"], "{ext}: {issues:?}");
+    }
 }

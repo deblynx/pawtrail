@@ -1,0 +1,60 @@
+{
+  "findings": [
+    {
+      "rule": "records-missing",
+      "fail": true,
+      "targets": [],
+      "tests": [],
+      "count": 1,
+      "detail": "exit-code: missing"
+    },
+    {
+      "rule": "records-missing",
+      "fail": true,
+      "targets": [],
+      "tests": [],
+      "count": 1,
+      "detail": "strace.log: missing"
+    },
+    {
+      "rule": "uncovered",
+      "fail": false,
+      "kind": "net",
+      "targets": [],
+      "site": "src/a.mts:19",
+      "tests": [],
+      "count": 1,
+      "detail": "*"
+    },
+    {
+      "rule": "uncovered",
+      "fail": false,
+      "kind": "exec",
+      "targets": [],
+      "site": "src/a.mts:29",
+      "tests": [],
+      "count": 1,
+      "detail": "git"
+    },
+    {
+      "rule": "uncovered",
+      "fail": false,
+      "kind": "fs.write",
+      "targets": [],
+      "site": "src/a.mts:9",
+      "tests": [],
+      "count": 1,
+      "detail": "{tmp}/out/**"
+    }
+  ],
+  "captures": [],
+  "summary": {
+    "hookEvents": 0,
+    "straceEvents": 0,
+    "processes": 0,
+    "hookedProcesses": 0,
+    "sinks": 1,
+    "annotations": 3,
+    "covered": 0
+  }
+}

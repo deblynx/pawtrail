@@ -1,0 +1,83 @@
+# Mutation testing (cargo-mutants): does a test fail when the code is changed? See docs/mutation-testing.md.
+# - On pull requests, only the mutants in the lines the pull request changes (--in-diff): a mutant no test kills there is a
+#   test to write, or an equivalent mutant to record in .cargo/mutants.toml with its reason.
+# - Every week, the whole crate in four shards, for the score and its trend.
+name: mutants
+on:
+  pull_request:
+    paths: ["src/**", "assets/**", "tests/**", ".cargo/mutants.toml", ".github/workflows/mutants.yml"]
+  schedule:
+    - cron: '41 4 * * 2'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mutants-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  PAWTRAIL_REQUIRE_SANDBOX: '1'
+  # A mutant the properties catch is caught in their first cases
+  PAWTRAIL_PROPTEST_CASES: '200'
+jobs:
+  mutants:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ github.event_name == 'pull_request' && fromJSON('[0]') || fromJSON('[0, 1, 2, 3]') }}
+    name: mutants (${{ github.event_name == 'pull_request' && 'the diff' || format('shard {0}/4', matrix.shard) }})
+    # The runner can be changed with the repository variable CI_RUNNER; ubuntu-22.04 when it is not set
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-22.04' }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Install bubblewrap and strace
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap strace
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - name: Rust toolchain
+        run: rustup toolchain install
+      - uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1
+        with:
+          tool: cargo-mutants@27.1.0
+      - name: Mutants in the pull request's lines
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff "$BASE"...HEAD -- src > pr.diff
+          if [ ! -s pr.diff ]; then echo "no change to src/"; exit 0; fi
+          cargo mutants --in-diff pr.diff -j 2 --no-shuffle
+      - name: Mutants of the whole crate (one shard)
+        if: github.event_name != 'pull_request'
+        run: cargo mutants --shard ${{ matrix.shard }}/4 -j 2
+      - name: Summary
+        if: always()
+        run: |
+          d=mutants.out
+          [ -d "$d" ] || exit 0
+          n() { [ -f "$d/$1.txt" ] && wc -l < "$d/$1.txt" || echo 0; }
+          {
+            echo "## Mutation testing"
+            echo
+            echo "| caught | missed | timeout | unviable |"
+            echo "|---|---|---|---|"
+            echo "| $(n caught) | $(n missed) | $(n timeout) | $(n unviable) |"
+            if [ -s "$d/missed.txt" ]; then echo; echo '### Missed'; echo; echo '```'; cat "$d/missed.txt"; echo '```'; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-${{ github.event_name == 'pull_request' && 'diff' || matrix.shard }}
+          path: mutants.out
+          if-no-files-found: ignore
+          retention-days: 30

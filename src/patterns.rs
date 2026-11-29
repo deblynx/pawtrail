@@ -46,25 +46,24 @@ fn escape(c: char) -> String {
 }
 
 fn path_regex(p: &str) -> String {
-    let chars: Vec<char> = p.chars().collect();
     let mut re = String::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '*' && chars.get(i + 1) == Some(&'*') {
+    // (an iterator, not an index: a loop that cannot fail to advance)
+    let mut chars = p.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '*' && chars.peek() == Some(&'*') {
+            chars.next();
             // "**" as a whole segment is any number of segments, none included: "dir/**" matches dir itself, "a/**/b"
             // matches a/b, "**/b" matches b
-            let next = chars.get(i + 2);
-            if re.ends_with('/') && (next.is_none() || next == Some(&'/')) {
+            let next = chars.peek().copied();
+            if re.ends_with('/') && (next.is_none() || next == Some('/')) {
                 re.pop();
                 re.push_str("(?:/.*)?");
-            } else if re.is_empty() && next == Some(&'/') {
+            } else if re.is_empty() && next == Some('/') {
                 re.push_str("(?:.*/)?");
-                i += 1; // the slash after "**" is in the group
+                chars.next(); // the slash after "**" is in the group
             } else {
                 re.push_str(".*");
             }
-            i += 1;
         } else if c == '*' {
             re.push_str("[^/]*");
         } else if c == '?' {
@@ -72,7 +71,6 @@ fn path_regex(p: &str) -> String {
         } else {
             re.push_str(&escape(c));
         }
-        i += 1;
     }
     format!("^{re}$")
 }
@@ -153,6 +151,9 @@ mod tests {
         assert!(matches("exec", "node", "/usr/bin/node", &v()).unwrap());
         assert!(matches("net", "127.0.0.1:*", "127.0.0.1:80", &v()).unwrap());
         assert!(matches("net", "unix:/run/*.sock", "unix:/run/a.sock", &v()).unwrap());
+        // a unix: pattern: the socket must match it, and be a unix socket
+        assert!(!matches("net", "unix:/run/*.sock", "unix:/other/a.sock", &v()).unwrap());
+        assert!(!matches("net", "unix:/run/*.sock", "127.0.0.1:80", &v()).unwrap());
         assert!(expand("{nope}", &v()).is_err());
         // A pattern too long to compile is an error, not a failure of pawtrail, and the next pattern still works
         let e = matches("fs.write", &format!("/{}", "?".repeat(30000)), "/a", &v()).unwrap_err();

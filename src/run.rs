@@ -223,7 +223,9 @@ pub fn run_probe(config: &Config, p: &RunPaths, vars: &Vars, with_node: bool) ->
     if with_node {
         command.push("node".into());
     }
-    let probe = Config { command, env: vec![], writable: vec![], ..config.clone() };
+    // The project's environment and writable directories too: the probe checks the recording as the tests will have it
+    // (an environment that breaks the JS hook, a NODE_OPTIONS without its --import, breaks the probe's too)
+    let probe = Config { command, ..config.clone() };
     run_sandboxed(&probe, &pp, vars, false)?;
     Ok(())
 }
@@ -251,7 +253,9 @@ pub fn check_probe(p: &RunPaths, root: &str, with_node: bool) -> Vec<String> {
     want("a write the sandbox denied", seen("fs.write", &["open", "openat", "openat2", "creat"], &|t: &str| t == PROBE_DENIED, true));
     want("a connection", st.events.iter().any(|e| e.kind == "net" && e.syscall == "connect" && net(&e.target)));
     want("a datagram", st.events.iter().any(|e| e.kind == "net" && ["sendto", "sendmsg", "sendmmsg"].contains(&e.syscall.as_str()) && net(&e.target)));
-    want("a started process", st.events.iter().any(|e| e.kind == "exec"));
+    // The program the probe starts (not the probe itself, which strace always sees started)
+    let started = if with_node { "node" } else { "true" };
+    want("a started process", st.events.iter().any(|e| e.kind == "exec" && util::basename(&e.target) == started));
     if with_node {
         want("Node's write", seen("fs.write", &["open", "openat", "openat2", "creat"], &ends(PROBE_JS), false));
         let hooked = crate::verify::read_hook_logs(&pp.hook)

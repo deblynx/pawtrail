@@ -164,17 +164,15 @@ pub fn js_cmp(a: &str, b: &str) -> Ordering {
 
 /// Decodes %XX escapes (decodeURIComponent); None when malformed
 pub fn percent_decode(s: &str) -> Option<String> {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' {
-            let h = s.get(i + 1..i + 3)?;
-            out.push(u8::from_str_radix(h, 16).ok()?);
-            i += 3;
+    // (an iterator, not an index: a loop that cannot fail to advance)
+    let mut out = Vec::with_capacity(s.len());
+    let mut bytes = s.bytes();
+    while let Some(c) = bytes.next() {
+        if c == b'%' {
+            let h = [bytes.next()?, bytes.next()?];
+            out.push(u8::from_str_radix(std::str::from_utf8(&h).ok()?, 16).ok()?);
         } else {
-            out.push(b[i]);
-            i += 1;
+            out.push(c);
         }
     }
     String::from_utf8(out).ok()
@@ -352,9 +350,20 @@ pub fn redact_strace(text: &str) -> String {
 }
 
 /// Masks secrets in a JSON value of call arguments (the JS hook's): every string like [`redact`], every list of strings
-/// like [`redact_argv`]
+/// like [`redact_argv`], and the value of every field named like a secret or data (`password`, `input`, `apiToken`) as the
+/// hook does: `<N characters>` for a string, `<name>` for anything else. What the hook masked already is kept.
 pub fn redact_value(v: &serde_json::Value) -> serde_json::Value {
     use serde_json::Value;
+    use std::sync::OnceLock;
+    // assets/hook.mjs, SECRET_KEY
+    static KEY: OnceLock<regex::Regex> = OnceLock::new();
+    let key = KEY.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)^(input|body|data|auth|password|passwd|passphrase|secret|token|cookie|credentials?|key|cert|pfx|ca|crl|psk.*|.*(secret|token|password|apikey|api_key|privatekey|private_key))$",
+        )
+        .unwrap()
+    });
+    let masked = |s: &str| s.starts_with('<') && s.ends_with('>');
     match v {
         Value::String(s) => Value::String(redact(s)),
         Value::Array(a) if !a.is_empty() && a.iter().all(|x| x.is_string()) => {
@@ -362,7 +371,20 @@ pub fn redact_value(v: &serde_json::Value) -> serde_json::Value {
             Value::Array(redact_argv(&list).into_iter().map(Value::String).collect())
         }
         Value::Array(a) => Value::Array(a.iter().map(redact_value).collect()),
-        Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), redact_value(x))).collect()),
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .map(|(k, x)| {
+                    let x = match x {
+                        Value::Null => Value::Null,
+                        Value::String(s) if masked(s) => x.clone(),
+                        Value::String(s) if key.is_match(k) => Value::String(format!("<{} characters>", s.encode_utf16().count())),
+                        _ if key.is_match(k) => Value::String(format!("<{k}>")),
+                        _ => redact_value(x),
+                    };
+                    (k.clone(), x)
+                })
+                .collect(),
+        ),
         x => x.clone(),
     }
 }

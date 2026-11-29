@@ -1,0 +1,273 @@
+{
+  "findings": [
+    {
+      "rule": "strace-only",
+      "fail": true,
+      "source": "strace",
+      "kind": "fs.write",
+      "op": "openat",
+      "process": "node t.mts",
+      "targets": [
+        "{tmp}/hidden"
+      ],
+      "tests": [],
+      "count": 1,
+      "calls": [
+        {
+          "target": "{tmp}/hidden",
+          "params": "openat(AT_FDCWD</r>, \"/tmp-x/hidden\", O_WRONLY|O_CREAT, 0666)",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "rule": "strace-only",
+      "fail": true,
+      "source": "strace",
+      "kind": "net",
+      "op": "connect",
+      "process": "node t.mts",
+      "targets": [
+        "127.0.0.1:9"
+      ],
+      "tests": [],
+      "count": 1,
+      "calls": [
+        {
+          "target": "127.0.0.1:9",
+          "params": "connect(5<socket:[1]>, {sa_family=AF_INET, sin_port=htons(9), sin_addr=inet_addr(\"127.0.0.1\")}, 16)",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "rule": "unhooked-not-allowed",
+      "fail": true,
+      "source": "strace",
+      "kind": "fs.write",
+      "op": "openat",
+      "process": "git status",
+      "targets": [
+        "{root}/.git/index.lock"
+      ],
+      "origin": "src/a.mts:30",
+      "tests": [],
+      "count": 1,
+      "calls": [
+        {
+          "target": "{root}/.git/index.lock",
+          "params": "openat(AT_FDCWD</r>, \".git/index.lock\", O_WRONLY|O_CREAT|O_EXCL, 0666)",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "rule": "sandbox-denied",
+      "fail": true,
+      "source": "strace",
+      "kind": "fs.write",
+      "op": "openat",
+      "process": "node t.mts",
+      "targets": [
+        "{home}/.x"
+      ],
+      "tests": [],
+      "count": 1,
+      "detail": "EROFS",
+      "calls": [
+        {
+          "target": "{home}/.x",
+          "params": "openat(AT_FDCWD</r>, \"/home/u/.x\", O_WRONLY|O_CREAT, 0666)",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "rule": "uncovered",
+      "fail": false,
+      "kind": "net",
+      "targets": [],
+      "site": "src/a.mts:19",
+      "tests": [],
+      "count": 1,
+      "detail": "*"
+    }
+  ],
+  "captures": [
+    {
+      "source": "strace",
+      "rule": "unhooked-not-allowed",
+      "basis": "",
+      "kind": "fs.write",
+      "origin": "src/a.mts:30",
+      "process": "git status",
+      "ok": false,
+      "ops": [
+        "openat"
+      ],
+      "targets": [
+        "{root}/.git/index.lock"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "{root}/.git/index.lock",
+          "params": "openat(AT_FDCWD</r>, \".git/index.lock\", O_WRONLY|O_CREAT|O_EXCL, 0666)",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "source": "strace",
+      "rule": "strace-only",
+      "basis": "",
+      "kind": "fs.write",
+      "process": "node t.mts",
+      "ok": false,
+      "ops": [
+        "openat"
+      ],
+      "targets": [
+        "{tmp}/hidden"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "{tmp}/hidden",
+          "params": "openat(AT_FDCWD</r>, \"/tmp-x/hidden\", O_WRONLY|O_CREAT, 0666)",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "source": "strace",
+      "rule": "sandbox-denied",
+      "basis": "",
+      "kind": "fs.write",
+      "process": "node t.mts",
+      "ok": false,
+      "ops": [
+        "openat"
+      ],
+      "targets": [
+        "{home}/.x"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "{home}/.x",
+          "params": "openat(AT_FDCWD</r>, \"/home/u/.x\", O_WRONLY|O_CREAT, 0666)",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "source": "strace",
+      "rule": "strace-only",
+      "basis": "",
+      "kind": "net",
+      "process": "node t.mts",
+      "ok": false,
+      "ops": [
+        "connect"
+      ],
+      "targets": [
+        "127.0.0.1:9"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "127.0.0.1:9",
+          "params": "connect(5<socket:[1]>, {sa_family=AF_INET, sin_port=htons(9), sin_addr=inet_addr(\"127.0.0.1\")}, 16)",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "source": "js",
+      "basis": "annotation src/a.mts:29",
+      "kind": "exec",
+      "site": "src/a.mts:30",
+      "ok": true,
+      "ops": [
+        "spawn"
+      ],
+      "targets": [
+        "/usr/bin/git"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 1,
+      "calls": [
+        {
+          "target": "/usr/bin/git",
+          "params": "spawn()",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "source": "js",
+      "basis": "annotation src/a.mts:9",
+      "kind": "fs.write",
+      "site": "src/a.mts:10",
+      "ok": true,
+      "ops": [
+        "writeFile"
+      ],
+      "targets": [
+        "{tmp}/out/a"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 1,
+      "calls": [
+        {
+          "target": "{tmp}/out/a",
+          "params": "writeFile()",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "source": "strace",
+      "basis": "ignore",
+      "kind": "fs.write",
+      "process": "node t.mts",
+      "ok": true,
+      "ops": [
+        "openat"
+      ],
+      "targets": [
+        "/dev/null"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "/dev/null",
+          "params": "openat(AT_FDCWD</r>, \"/dev/null\", O_WRONLY|O_CLOEXEC)",
+          "count": 1
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "hookEvents": 2,
+    "straceEvents": 7,
+    "processes": 2,
+    "hookedProcesses": 1,
+    "sinks": 1,
+    "annotations": 3,
+    "covered": 2
+  }
+}

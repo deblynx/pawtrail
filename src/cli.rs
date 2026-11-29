@@ -71,13 +71,12 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
     let mut report_dir: Option<String> = None;
     let mut json = false;
     let mut lang_arg: Option<String> = None;
-    let mut rest: Vec<String> = vec![];
-    let mut i = 1;
-    while i < argv.len() {
-        let a = &argv[i];
+    // (an iterator, not an index: a loop over the arguments cannot fail to advance)
+    let mut args = argv.iter().skip(1);
+    while let Some(a) = args.next() {
         if a == "--out" || a == "--report" {
             // A missing value must not become "" (the current directory, which run would clear)
-            let Some(v) = argv.get(i + 1).filter(|v| !v.is_empty() && !v.starts_with('-')).cloned() else {
+            let Some(v) = args.next().filter(|v| !v.is_empty() && !v.starts_with('-')).cloned() else {
                 bail!("{a} needs a directory\n\n{USAGE}");
             };
             if a == "--out" {
@@ -85,22 +84,18 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
             } else {
                 report_dir = Some(v);
             }
-            i += 1;
         } else if a == "--lang" {
-            let Some(v) = argv.get(i + 1).cloned() else {
+            let Some(v) = args.next().cloned() else {
                 bail!("--lang needs en or ja\n\n{USAGE}");
             };
             lang_arg = Some(v);
-            i += 1;
         } else if a == "--json" {
             json = true;
         } else if a.starts_with('-') {
             bail!("unknown option {a}\n\n{USAGE}");
         } else {
-            rest.push(a.clone());
             dir = a.clone();
         }
-        i += 1;
     }
     if !["lint", "run", "verify"].contains(&cmd.as_str()) {
         bail!("unknown command {cmd}\n\n{USAGE}");

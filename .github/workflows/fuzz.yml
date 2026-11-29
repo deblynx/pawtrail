@@ -1,7 +1,7 @@
 # Fuzzing (cargo-fuzz, libFuzzer, nightly Rust): every input pawtrail parses that the code under audit or its author can
 # shape (strace's output, hook records, V8 coverage, sources, patterns, pawtrail.json, the reports). See fuzz/ and
-# CONTRIBUTING.md. A minute per target on pull requests; twenty minutes per target every week, with the corpus kept between
-# the weekly runs. A crash fails the job and its input is kept as an artifact.
+# CONTRIBUTING.md. A minute per target on pull requests; an hour per target every week, with the corpus kept between the
+# weekly runs. A crash fails the job and its input is kept as an artifact.
 name: fuzz
 on:
   pull_request:
@@ -21,9 +21,9 @@ jobs:
   fuzz:
     # The runner can be changed with the repository variable CI_RUNNER; ubuntu-22.04 when it is not set
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-22.04' }}
-    timeout-minutes: 120
+    timeout-minutes: 300
     env:
-      SECONDS_EACH: ${{ github.event_name == 'pull_request' && '60' || github.event.inputs.seconds || '1200' }}
+      SECONDS_EACH: ${{ github.event_name == 'pull_request' && '60' || github.event.inputs.seconds || '3600' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

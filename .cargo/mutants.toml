@@ -1,2 +1,50 @@
 # cargo-mutants settings: see docs/mutation-testing.md
 profile = "mutants"
+
+# Mutants left out on purpose, each with the reason it cannot be caught. Every entry is reviewed like code: it says
+# why no test can tell the mutant from the code ("equivalent"), or why the tests cannot make the situation ("untestable
+# here"). The names include the file, not the line (lines move): code that needs an exclusion is put in a function of
+# its own, named for what it does.
+exclude_re = [
+    # --- equivalent: no observable result can differ ---
+
+    # mkdtemp's name mixing (xorshift): another mixing still gives names that vary and are valid (a test checks names
+    # do not repeat in a row; a collision is retried)
+    'src/run\.rs:.*: replace \^ with \| in mkdtemp$',
+    'src/run\.rs:.*: replace \^= with &= in mkdtemp$',
+    'src/run\.rs:.*: replace (<<|>>) with (<<|>>) in mkdtemp$',
+    # split_port: the port is compared with another split_port's: `s[i * 1..]` keeps the colon on both sides alike
+    'src/verify\.rs:.*: replace \+ with \* in split_port$',
+    # earlier: equal positions are the same record, so `<=` picks the same one
+    'src/verify\.rs:.*: replace < with <= in earlier$',
+    # skip_confirmed: a shortcut only (the search after it skips confirmed records itself); a cursor that does not move
+    # finds the same record
+    'src/verify\.rs:.*: replace < with > in skip_confirmed$',
+    # mkdtemp_prefix: a six-character name gives the prefix "", and no hook record has an empty target
+    'src/verify\.rs:.*: replace > with >= in mkdtemp_prefix$',
+    # to_fixed1: -0.0 and 0.0 print alike (no sign when the rounded value is 0)
+    'src/util\.rs:.*: replace < with <= in to_fixed1$',
+    # tmp_dir: os.tmpdir() drops one trailing slash; every caller normalizes the path again (join, realpath, the checks
+    # of where --out is), and TMPDIR=/ is refused as --out's parent either way
+    'src/util\.rs:.*: replace > with .* in tmp_dir$',
+    'src/util\.rs:.*: replace - with / in tmp_dir$',
+    # the cache of compiled patterns: its bound decides only when it is cleared, not what a pattern matches
+    'src/patterns\.rs:.*: replace >= with < in compiled$',
+    # Refs::leave_node: the parent is read only for a callee, the first child of its call or new: entered right after
+    # its parent whether or not the stack is popped
+    'src/lint\.rs:.*: replace <impl Visit<.a> for Refs<.a, ._>>::leave_node with \(\)$',
+    # lint_rs Collect::node: an equal end replaced by itself
+    'src/lint_rs\.rs:.*: replace > with >= in Collect<._>::node$',
+    # classify: pruning the nodes outside a range only saves time (their children are outside too)
+    'src/classify\.rs:.*: replace \|\| with && in nodes_in::visit$',
+    'src/classify\.rs:.*: replace (<|>|\|\|) with .* in classify::visit$',
+    # collect_coverage: filling an empty range changes nothing
+    'src/coverage\.rs:.*: replace < with <= in collect_coverage$',
+    # Binary::open: a segment of size 0 contains no offset, kept or not
+    'src/symbolize\.rs:.*: replace > with >= in Binary::open$',
+
+    # --- untestable here: the tests cannot make the situation ---
+
+    # mkdtemp retrying a name that exists: a collision of a random name cannot be forced from outside
+    'src/run\.rs:.*: replace match guard e\.kind\(\) == std::io::ErrorKind::AlreadyExists with false in mkdtemp$',
+]

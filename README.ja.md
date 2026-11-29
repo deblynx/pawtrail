@@ -271,7 +271,7 @@ cargo test --release   # bwrap と strace が無ければ、サンドボック�
 | `tests/cli.rs` | 実行の準備(出力先と前回の一時ディレクトリを消してよいかの確認)、オプションの値の欠落、bwrap と strace の引数、記録の無い `verify` の失敗 |
 | `tests/hook.rs`、`tests/hook/hook.test.mjs` | JS フック自身のテスト(フック入りの Node で): 包んだ関数すべて(fs のパス・URL・Buffer・記述子経由、net・tls・fetch・dgram、子プロセス、Worker、アドオン)、宛先、記録に秘密が残らないこと、テスト名、1 回の呼び出しで 1 件の記録 |
 | `tests/properties.rs` | 性質ベースのテスト(proptest): パス・数・URL・文字列の補助関数を、生成した数千の入力で Node.js そのものと突き合わせる。パスのパターンを、文書どおりの意味を別に書いたモデルと突き合わせる。strace の文字列・注釈・スタック・行の範囲が元に戻ること、伏せ字のあとに秘密が残らないこと、生成したプログラムでの lint、乱数で作った実行での `verify`(同じ結果になる、失敗と全キャプチャが一致する、レポートに秘密が出ない) |
-| `fuzz/` | ファジング(cargo-fuzz、nightly): strace の出力、伏せ字、JavaScript と Rust の lint、パターン、スタック、V8 のカバレッジ、フックの記録と strace、レポート、`pawtrail.json`。PR ごとに各 1 分、毎週 各 20 分(`.github/workflows/fuzz.yml`) |
+| `fuzz/` | ファジング(cargo-fuzz、nightly): strace の出力(テキストとして、および文法から生成して、解析が生成したものに戻ることを確かめる)、伏せ字、JavaScript と Rust の lint、パターン、スタック、V8 のカバレッジ、フックの記録と strace、レポート、`pawtrail.json`。PR ごとに各 1 分、毎週 各 1 時間(`.github/workflows/fuzz.yml`) |
 | `tests/golden.rs` | TypeScript 実装の lint と分類の結果(`tests/golden/`)との一致。TypeScript 実装自身のソースを入力に、sink・注釈・問題と約 7800 の範囲の分類。意図した変更なら `PAWTRAIL_UPDATE_GOLDEN=1 cargo test` で書き直す |
 
 ### 速さ

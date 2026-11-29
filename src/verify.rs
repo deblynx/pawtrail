@@ -42,12 +42,9 @@ pub struct HookRecord {
 impl HookRecord {
     /// The arguments of the call, for the report
     fn params_text(&self) -> Option<String> {
-        match &self.params {
-            Some(serde_json::Value::Array(a)) if a.is_empty() => None,
-            // Masked again (the hook masks them already; so do older or hand-made records)
-            Some(v) => Some(crate::util::redact_value(v).to_string()),
-            None => None,
-        }
+        // Masked again (the hook masks them already; so do older or hand-made records). (No arguments, `[]`, are left out
+        // with the brackets by js_params)
+        self.params.as_ref().map(|v| crate::util::redact_value(v).to_string())
     }
 }
 
@@ -312,6 +309,7 @@ pub fn canon(p: &str) -> String {
 }
 
 /// Resolves a path the way the kernel does: links followed in order, `..` after them (realpath(3)); a missing tail is kept
+/// (`..` and `.` in it are applied to what is resolved before them: `join` does that)
 pub fn real_path(p: &str) -> String {
     if let Some(r) = util::realpath(p) {
         return r;
@@ -320,22 +318,13 @@ pub fn real_path(p: &str) -> String {
     if d == p {
         return p.to_string();
     }
-    let base = basename(p);
-    let head = real_path(&d);
-    match base.as_str() {
-        ".." => dirname(&head),
-        "." => head,
-        _ => util::join(&[&head, &base]),
-    }
+    util::join(&[&real_path(&d), &basename(p)])
 }
 
-/// The directory resolved, the last part as given (operations on the entry itself: create, remove, rename, link)
+/// The directory resolved, the last part as given (operations on the entry itself: create, remove, rename, link). A last
+/// part of `..` or `.` is applied to the resolved directory, as the kernel does
 pub fn real_dir(p: &str) -> String {
-    let base = basename(p);
-    if base == ".." || base == "." {
-        return real_path(p);
-    }
-    util::join(&[&real_path(&dirname(p)), &base])
+    util::join(&[&real_path(&dirname(p)), &basename(p)])
 }
 
 /// Hook operations that open the file (strace reports them by the opened file's real path)
@@ -359,6 +348,29 @@ fn split_port(s: &str) -> (String, String) {
             h.pop();
             (h.into_iter().collect(), s.to_string())
         }
+    }
+}
+
+/// The prefix a mkdtemp call was given, if `target` ends like the directory it makes: six letters or digits after it
+fn mkdtemp_prefix(target: &str) -> Option<String> {
+    let chars: Vec<char> = target.chars().collect();
+    (chars.len() > 6 && chars[chars.len() - 6..].iter().all(|c| c.is_ascii_alphanumeric())).then(|| chars[..chars.len() - 6].iter().collect())
+}
+
+/// Moves a list's cursor past the records confirmed already (they stay confirmed). Only a shortcut: a search of the
+/// whole list for a record not confirmed finds the same one
+fn skip_confirmed(cursor: &mut usize, list: &[usize], confirmed: &HashSet<usize>) {
+    while *cursor < list.len() && confirmed.contains(&list[*cursor]) {
+        *cursor += 1;
+    }
+}
+
+/// Of a record found before (`a`) and another (`b`), the one earlier in its process
+fn earlier(position: &HashMap<usize, usize>, a: Option<usize>, b: usize) -> Option<usize> {
+    if a.is_none_or(|a| position[&b] < position[&a]) {
+        Some(b)
+    } else {
+        a
     }
 }
 
@@ -447,11 +459,26 @@ impl State {
     }
 
     /// Adds a finding (grouped by where it happened; the targets are examples)
-    fn report(&mut self, f: Finding, target: Option<&str>, test: Option<&str>) {
-        self.report_call(f, target, test, None);
+    /// Adds a finding that is not an operation (a missing record, a coverage floor, ...): counted, no calls
+    fn report(&mut self, f: Finding) {
+        let i = self.finding_row(f, None);
+        self.findings[i].count += 1;
     }
 
-    fn report_call(&mut self, f: Finding, target: Option<&str>, test: Option<&str>, params: Option<String>) {
+    /// Adds an operation's finding: counted, with its call (target, test, arguments) and examples
+    fn report_call(&mut self, f: Finding, target: &str, test: Option<&str>, params: Option<String>) {
+        let short = self.short(target);
+        let i = self.finding_row(f, Some(target));
+        let cur = &mut self.findings[i];
+        cur.count += 1;
+        let call = Call { target: short.clone(), test: test.map(String::from), params, count: 1 };
+        add_call(&mut cur.calls, &mut cur.calls_omitted, self.finding_calls.entry(i).or_default(), call);
+        add_example(&mut cur.targets, Some(short));
+        add_example(&mut cur.tests, test.map(String::from));
+    }
+
+    /// The row of a finding: grouped by where it happened (the targets are examples)
+    fn finding_row(&mut self, f: Finding, target: Option<&str>) -> usize {
         let o = |s: &Option<String>| s.clone().unwrap_or_default();
         // The detail is part of what a finding is: coverage below two floors, or two missing records, are two findings
         let key = [
@@ -466,19 +493,10 @@ impl State {
             if f.site.is_some() || f.process.is_some() { String::new() } else { target.unwrap_or("").to_string() },
         ]
         .join("\0");
-        let short = target.map(|t| self.short(t));
-        let i = *self.finding_keys.entry(key).or_insert_with(|| {
+        *self.finding_keys.entry(key).or_insert_with(|| {
             self.findings.push(f);
             self.findings.len() - 1
-        });
-        let cur = &mut self.findings[i];
-        cur.count += 1;
-        if target.is_some() || test.is_some() || params.is_some() {
-            let call = Call { target: short.clone().unwrap_or_default(), test: test.map(String::from), params, count: 1 };
-            add_call(&mut cur.calls, &mut cur.calls_omitted, self.finding_calls.entry(i).or_default(), call);
-        }
-        add_example(&mut cur.targets, short);
-        add_example(&mut cur.tests, test.map(String::from));
+        })
     }
 
     /// Adds the operation to the list of captures (grouped like the findings); returns the row
@@ -678,7 +696,7 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
             }
             if let Some(rule) = rule {
                 let f = Finding { rule, fail: true, kind: Some(kind.into()), op: r.op.clone(), site: site.clone(), pkg: pkg.clone(), ..Default::default() };
-                st.report_call(f, Some(&target), r.test.as_deref(), js_params(r));
+                st.report_call(f, &target, r.test.as_deref(), js_params(r));
             }
             let c = Capture { source: "js", rule, basis, kind: kind.into(), site, pkg, ..Default::default() };
             let row = st.capture_call(c, r.op.as_deref(), &target, r.test.as_deref(), js_params(r));
@@ -792,9 +810,8 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
                 "fs.write" => {
                     let mut keys = vec![Key::Exact(owner, e.target.clone())];
                     if e.syscall.starts_with("mkdir") {
-                        let chars: Vec<char> = e.target.chars().collect();
-                        if chars.len() > 6 && chars[chars.len() - 6..].iter().all(|c| c.is_ascii_alphanumeric()) {
-                            keys.push(Key::Mkdtemp(owner, chars[..chars.len() - 6].iter().collect()));
+                        if let Some(prefix) = mkdtemp_prefix(&e.target) {
+                            keys.push(Key::Mkdtemp(owner, prefix));
                         }
                         keys.push(Key::Parent(owner, e.target.clone()));
                     }
@@ -810,9 +827,7 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
                 return true;
             }
             let Some(t) = records[i].target.as_deref() else { return false };
-            if e.target.starts_with("unix:") || t.starts_with("unix:") {
-                return e.target == t;
-            }
+            // (a unix socket is listed by its whole path, so a record in its list is that socket)
             let ip = re!(r"(?i)^(\d+\.\d+\.\d+\.\d+|\[?[0-9a-f:]+\]?)$");
             let (host, _) = split_port(t);
             let (e_host, _) = split_port(&e.target);
@@ -825,18 +840,15 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
         let mut pick = |e: &SysEvent, owner: i64, confirmed: &HashSet<usize>| -> Option<usize> {
             let mut fresh: Option<usize> = None;
             let mut first: Option<usize> = None;
-            let earlier = |a: Option<usize>, b: usize| if a.is_none_or(|a| position[&b] < position[&a]) { Some(b) } else { a };
             for key in keys_of(e, owner) {
                 let Some(list) = lists.get(&key) else { continue };
                 let c = cursors.entry(key).or_insert(0);
-                while *c < list.len() && confirmed.contains(&list[*c]) {
-                    *c += 1;
-                }
+                skip_confirmed(c, list, confirmed);
                 if let Some(&i) = list[*c..].iter().find(|&&i| !confirmed.contains(&i) && net_matches(e, i)) {
-                    fresh = earlier(fresh, i);
+                    fresh = earlier(&position, fresh, i);
                 }
                 if let Some(&i) = list.iter().find(|&&i| net_matches(e, i)) {
-                    first = earlier(first, i);
+                    first = earlier(&position, first, i);
                 }
             }
             fresh.or(first)
@@ -1006,7 +1018,7 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
                     pkg: site_pkg.clone(),
                     ..base_f
                 };
-                st.report_call(f, Some(&e.target), test, sys_params(&e));
+                st.report_call(f, &e.target, test, sys_params(&e));
                 let c = Capture { rule: Some("sandbox-denied"), origin: origin_site, site, pkg: site_pkg, ..base_c };
                 st.capture_call(c, op, &e.target, test, sys_params(&e));
                 continue;
@@ -1016,7 +1028,7 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
             } else if let Some((rule, basis, site, pkg)) = decided {
                 // A Rust process: decided by the source frames of its stack
                 if let Some(rule) = rule {
-                    st.report_call(Finding { rule, fail: true, site: site.clone(), pkg: pkg.clone(), ..base_f }, Some(&e.target), test, sys_params(&e));
+                    st.report_call(Finding { rule, fail: true, site: site.clone(), pkg: pkg.clone(), ..base_f }, &e.target, test, sys_params(&e));
                 }
                 st.capture_call(Capture { rule, basis, site, pkg, ..base_c }, op, &e.target, test, sys_params(&e));
             } else if let Some(m) = matched {
@@ -1031,28 +1043,23 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
                 if allowed(&config.allow.runtime, e.kind, &e.target)? {
                     st.capture_call(Capture { basis: BASIS_RUNTIME_STRACE_ONLY.into(), ..base_c }, op, &e.target, test, sys_params(&e));
                 } else {
-                    st.report_call(Finding { rule: "strace-only", fail: true, ..base_f }, Some(&e.target), test, sys_params(&e));
+                    st.report_call(Finding { rule: "strace-only", fail: true, ..base_f }, &e.target, test, sys_params(&e));
                     st.capture_call(Capture { rule: Some("strace-only"), ..base_c }, op, &e.target, test, sys_params(&e));
                 }
             } else if allowed(&config.allow.unhooked, e.kind, &e.target)? {
                 st.capture_call(Capture { basis: "allow.unhooked".into(), origin: origin_site, ..base_c }, op, &e.target, test, sys_params(&e));
             } else {
-                st.report_call(
-                    Finding { rule: "unhooked-not-allowed", fail: true, origin: origin_site.clone(), ..base_f },
-                    Some(&e.target),
-                    test,
-                    sys_params(&e),
-                );
+                st.report_call(Finding { rule: "unhooked-not-allowed", fail: true, origin: origin_site.clone(), ..base_f }, &e.target, test, sys_params(&e));
                 st.capture_call(Capture { rule: Some("unhooked-not-allowed"), origin: origin_site, ..base_c }, op, &e.target, test, sys_params(&e));
             }
         }
     }
 
     for m in &input.missing {
-        st.report(Finding { rule: "records-missing", fail: true, detail: Some(m.clone()), ..Default::default() }, None, None);
+        st.report(Finding { rule: "records-missing", fail: true, detail: Some(m.clone()), ..Default::default() });
     }
     if let Some(code) = input.exit_code.filter(|&c| c != 0) {
-        st.report(Finding { rule: "tests-failed", fail: true, detail: Some(format!("exit code {code}")), ..Default::default() }, None, None);
+        st.report(Finding { rule: "tests-failed", fail: true, detail: Some(format!("exit code {code}")), ..Default::default() });
     }
 
     let pct = |c: usize, t: usize| util::to_fixed1(c as f64 / t as f64 * 100.0);
@@ -1067,7 +1074,7 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
             None => "no coverage was recorded (it is measured for JavaScript and TypeScript sources run by Node)".to_string(),
             Some(_) => "the coverage files measured none of the sources (unreadable, or about other scripts only)".to_string(),
         };
-        st.report(Finding { rule: "coverage-missing", fail: true, detail: Some(detail), ..Default::default() }, None, None);
+        st.report(Finding { rule: "coverage-missing", fail: true, detail: Some(detail), ..Default::default() });
     }
     if let Some(cov) = input.coverage {
         let total: usize = cov.iter().map(|c| c.lines).sum();
@@ -1079,24 +1086,20 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
             if let Some(want) = want {
                 if got.total > 0 && (got.covered as f64 / got.total as f64) * 100.0 < want {
                     let detail = format!("{name} {}% < {}%", pct(got.covered, got.total), fmt_num(want));
-                    st.report(Finding { rule: "coverage-below", fail: true, detail: Some(detail), ..Default::default() }, None, None);
+                    st.report(Finding { rule: "coverage-below", fail: true, detail: Some(detail), ..Default::default() });
                 }
             }
         }
         for c in cov {
             for pr in &c.problems {
                 let site = format!("{}:{}", relative(root, &c.file), pr.line);
-                st.report(
-                    Finding { rule: "coverage-ignore-invalid", fail: true, site: Some(site), detail: Some(pr.message.clone()), ..Default::default() },
-                    None,
-                    None,
-                );
+                st.report(Finding { rule: "coverage-ignore-invalid", fail: true, site: Some(site), detail: Some(pr.message.clone()), ..Default::default() });
             }
         }
         if let Some(min) = config.coverage.lines {
             if total > 0 && (hit as f64 / total as f64) * 100.0 < min {
                 let detail = format!("lines {}% < {}%", pct(hit, total), fmt_num(min));
-                st.report(Finding { rule: "coverage-below", fail: true, detail: Some(detail), ..Default::default() }, None, None);
+                st.report(Finding { rule: "coverage-below", fail: true, detail: Some(detail), ..Default::default() });
             }
         }
         functions = Some(f);
@@ -1128,7 +1131,7 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
             detail: Some(a.patterns.join(", ")),
             ..Default::default()
         };
-        st.report(f, None, None);
+        st.report(f);
     }
 
     let mut findings = st.findings;

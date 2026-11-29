@@ -152,8 +152,9 @@ fn cfg_without_test(m: &syn::Meta) -> Option<bool> {
                 } else {
                     vals.iter().all(|v| *v == Some(false)).then_some(false)
                 }
-            } else if l.path.is_ident("not") && args.len() == 1 {
-                cfg_without_test(&args[0]).map(|v| !v)
+            } else if l.path.is_ident("not") {
+                // (one predicate in valid Rust; an empty `not()` is unknown)
+                args.first().and_then(cfg_without_test).map(|v| !v)
             } else {
                 None
             }

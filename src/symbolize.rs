@@ -42,12 +42,9 @@ impl Binary {
 
 /// Source frames for stack entries; binaries are read once
 pub trait Symbolize {
+    /// The source frames at one address of a stack: the function, and the ones inlined there, innermost first. `caller`:
+    /// the address is a return address (the call is just before it)
     fn frames(&mut self, entry: &StackEntry, caller: bool) -> Vec<SourceFrame>;
-
-    /// All source frames of a stack, innermost first
-    fn stack(&mut self, stack: &[StackEntry]) -> Vec<SourceFrame> {
-        stack.iter().enumerate().flat_map(|(i, e)| self.frames(e, i > 0)).collect()
-    }
 }
 
 #[derive(Default)]
@@ -148,5 +145,22 @@ mod tests {
             assert!(s.frames(&StackEntry { binary: "/nonexistent/bin".into(), offset: 1 }, false).is_empty());
         }
         assert!(s.frames(&StackEntry { binary: file!().into(), offset: 1 }, false).is_empty());
+    }
+
+    /// File offsets map to addresses in their own segment only: the first byte of a segment does, the byte past its end
+    /// does not (unless the next segment starts there)
+    #[test]
+    fn offsets_map_within_their_segment() {
+        let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        let b = Binary::open(&exe).unwrap();
+        assert!(!b.segments.is_empty() && b.segments.iter().all(|&(_, size, _)| size > 0));
+        for &(off, size, vaddr) in &b.segments {
+            assert_eq!(b.address(off), Some(vaddr));
+            assert_eq!(b.address(off + size - 1), Some(vaddr + size - 1));
+            let past = off + size;
+            if !b.segments.iter().any(|&(o, s, _)| past >= o && past < o + s) {
+                assert_eq!(b.address(past), None, "{off:#x}+{size:#x}");
+            }
+        }
     }
 }

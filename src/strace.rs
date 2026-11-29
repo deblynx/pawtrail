@@ -113,31 +113,26 @@ pub struct StraceResult {
 
 /// Decodes a C string literal as printed by strace (octal and hex escapes are raw bytes)
 pub fn cstring(s: &str) -> String {
-    let chars: Vec<char> = s.chars().collect();
     let mut bytes: Vec<u8> = vec![];
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
+    // (an iterator, not an index: a loop that cannot fail to advance)
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
         if c != '\\' {
             let mut buf = [0u8; 4];
             bytes.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-            i += 1;
             continue;
         }
-        i += 1;
-        let Some(&n) = chars.get(i) else { break };
+        let Some(n) = chars.next() else { break };
         if n == 'x' {
-            let h: String = chars[i + 1..(i + 3).min(chars.len())].iter().collect();
+            let h: String = chars.by_ref().take(2).collect();
             bytes.push(u8::from_str_radix(&h, 16).unwrap_or(0));
-            i += 3;
         } else if ('0'..='7').contains(&n) {
-            let mut j = i;
-            while j < i + 3 && j < chars.len() && ('0'..='7').contains(&chars[j]) {
-                j += 1;
+            // up to three octal digits
+            let mut o = String::from(n);
+            while o.len() < 3 && chars.peek().is_some_and(|c| ('0'..='7').contains(c)) {
+                o.extend(chars.next());
             }
-            let o: String = chars[i..j].iter().collect();
             bytes.push(u32::from_str_radix(&o, 8).unwrap_or(0) as u8);
-            i = j;
         } else {
             bytes.push(match n {
                 'n' => 10,
@@ -149,7 +144,6 @@ pub fn cstring(s: &str) -> String {
                 '\\' => 92,
                 c => c as u32 as u8,
             });
-            i += 1;
         }
     }
     String::from_utf8_lossy(&bytes).into_owned()
@@ -250,10 +244,8 @@ fn split_call(rest: &str) -> Option<(&str, &str, &str, &str)> {
         return None;
     }
     let b = rest.as_bytes();
+    // (every `)` is after the `(`: the name before it is only letters, digits and `_`)
     for (close, _) in rest.rmatch_indices(')') {
-        if close < open + 1 {
-            break;
-        }
         let mut i = close + 1;
         let ws = |i: &mut usize| {
             let s = *i;
@@ -592,6 +584,13 @@ mod tests {
             r#"foo(1) = x"#,
             r#"foo(1)"#,
             r#"(1) = 2"#,
+            // the spaces around `=` are required, and the `=`
+            r#"foo(1)=2"#,
+            r#"foo(1)= 2"#,
+            r#"foo(1) =2"#,
+            r#"foo(1) x 2"#,
+            r#"foo(")") x 2"#,
+            r#"foo(") = 1") x 2"#,
         ] {
             let want = re.captures(line).map(|c| (c[1].to_string(), c[2].to_string(), c[3].to_string(), c[4].to_string()));
             let got = split_call(line).map(|(a, b, c, d)| (a.to_string(), b.to_string(), c.to_string(), d.to_string()));

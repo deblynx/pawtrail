@@ -211,7 +211,7 @@ impl Bindings {
                 for e in &o.properties {
                     let local = binding_name(&e.value);
                     let prop = match &e.key {
-                        PropertyKey::StaticIdentifier(k) if !e.shorthand => Some(k.name.to_string()),
+                        PropertyKey::StaticIdentifier(k) => Some(k.name.to_string()),
                         _ => local.map(String::from),
                     };
                     bind(prop, if matches!(e.value, BindingPattern::BindingIdentifier(_) | BindingPattern::AssignmentPattern(_)) { local } else { None });
@@ -340,9 +340,8 @@ impl<'a> Visit<'a> for Refs<'a, '_> {
                 match &m.object {
                     Expression::Identifier(id) if self.b.ns.contains_key(id.name.as_str()) => {
                         let module = self.b.ns[id.name.as_str()].clone();
-                        if !(module == "fs" && name == "promises") {
-                            self.check(m.span, &module, name);
-                        }
+                        // (`fs.promises` itself is no sink: its members are, below)
+                        self.check(m.span, &module, name);
                     }
                     Expression::StaticMemberExpression(inner)
                         if inner.property.name == "promises"
@@ -360,9 +359,8 @@ impl<'a> Visit<'a> for Refs<'a, '_> {
                 }
             }
             AstKind::IdentifierReference(id) => {
-                // A shorthand property (`{ fetch }`) is a name to TypeScript
-                let shorthand = matches!(self.stack.last(), Some(AstKind::ObjectProperty(p)) if p.shorthand);
-                if !shorthand {
+                // (a shorthand property, `{ writeFile }`, is a reference like `{ w: writeFile }`)
+                {
                     let text = id.name.as_str();
                     if let Some((module, name)) = self.b.named.get(text).cloned() {
                         self.check(id.span, &module, &name);
@@ -430,7 +428,8 @@ pub fn annotations_of(file: &str, text: &str, ends: &HashMap<usize, usize>) -> (
         let (start, end) = if !is_comment_only(&code) {
             (i + 1, i + 1) // trailing comment: covers its own line
         } else {
-            let mut j = i + 1;
+            // from the annotation's own line (a comment) over the comments and blank lines after it
+            let mut j = i;
             while j < lines.len() && is_comment_only(lines[j]) {
                 j += 1;
             }

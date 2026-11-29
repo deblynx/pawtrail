@@ -86,11 +86,8 @@ impl Text {
         }
         Text { u, line_starts }
     }
-    pub fn len(&self) -> usize {
+    fn len(&self) -> usize {
         self.u.len()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.u.is_empty()
     }
     pub fn slice(&self, a: usize, b: usize) -> String {
         String::from_utf16_lossy(&self.u[a.min(self.len())..b.min(self.len())])
@@ -143,11 +140,6 @@ macro_rules! re {
         static RE: OnceLock<Regex> = OnceLock::new();
         RE.get_or_init(|| Regex::new($s).unwrap())
     }};
-}
-
-/// A range with nothing to run: V8 adds them after return/throw/break (only braces, semicolons and comments)
-fn trivial(code: &str) -> bool {
-    re!(r"//[^\n]*|/\*[\s\S]*?\*/").replace_all(code, "").chars().all(is_punct)
 }
 
 fn exclusions(text: &str) -> (Vec<Ignored>, Vec<Problem>) {
@@ -351,10 +343,8 @@ pub fn collect_coverage(dir: &str, files: &[String]) -> Vec<FileCoverage> {
         let mut brs = Counts { total: 0, covered: 0 };
         let mut missed_blocks: Vec<Block> = vec![];
         for b in &w.blocks {
-            if trivial(&t.slice(b.start, b.end)) {
-                continue;
-            }
-            // The first code (a range often starts at whitespace, a brace or a comment)
+            // The first code (a range often starts at whitespace, a brace or a comment); none: a range with nothing to
+            // run, as V8 adds after return, throw and break
             let Some(first) = first_code(t, b.start, b.end.min(t.len())) else { continue };
             if skip.contains(&t.line_of(first)) {
                 continue;
@@ -417,16 +407,21 @@ pub fn collect_coverage(dir: &str, files: &[String]) -> Vec<FileCoverage> {
 
 /// "3-5, 9, 12-20"
 pub fn line_ranges(lines: &[usize], max: usize, lang: Lang) -> String {
+    // Runs of consecutive lines, one line at a time (no index to advance: a loop that cannot fail to end)
     let mut parts = vec![];
-    let mut i = 0;
-    while i < lines.len() {
-        let mut j = i;
-        while j + 1 < lines.len() && lines[j + 1] == lines[j] + 1 {
-            j += 1;
-        }
-        parts.push(if i == j { lines[i].to_string() } else { format!("{}-{}", lines[i], lines[j]) });
-        i = j + 1;
+    let mut run: Option<(usize, usize)> = None;
+    let part = |(a, b): (usize, usize)| if a == b { a.to_string() } else { format!("{a}-{b}") };
+    for &l in lines {
+        run = match run {
+            Some((a, b)) if l == b + 1 => Some((a, l)),
+            Some(r) => {
+                parts.push(part(r));
+                Some((l, l))
+            }
+            None => Some((l, l)),
+        };
     }
+    parts.extend(run.map(part));
     if parts.len() > max {
         match lang {
             Lang::En => format!("{}, … ({} more)", parts[..max].join(", "), parts.len() - max),

@@ -40,7 +40,13 @@ cargo +nightly fuzz run strace corpus/strace       # one target, until stopped
 cargo +nightly fuzz tmin strace artifacts/strace/crash-...   # the smallest input that still crashes
 ```
 
+`strace_grammar` does not mutate text: it generates syscalls from strace's grammar, prints them as strace does, and checks that the parser gives back exactly what was generated. When strace's output gains a form pawtrail reads, add it to that grammar too.
+
 A crash is a test to add: put the minimized input in a unit or property test, fix the code, and keep the input in `fuzz/seeds/<target>/` when it is a useful starting point. In the `lint_rs` target every line number is 0: proc-macro2 turns source locations off under `cfg(fuzzing)`.
+
+### Mutation testing
+
+[docs/mutation-testing.md](docs/mutation-testing.md) is the method: how to run cargo-mutants (`scripts/mutants.sh` on a machine of its own), and what to do with each mutant the tests miss. A pull request's CI runs it on the lines it changes.
 
 [docs/architecture.md](docs/architecture.md) describes the modules, the files a run writes, and where to change what.
 

@@ -6,6 +6,7 @@ mod common;
 use common::TempDir;
 use pawtrail::run::{prepare_run, run_paths, sandbox_args, OUT_MARK};
 use pawtrail::util;
+use serde_json::Value;
 use std::process::Command;
 
 fn good() -> pawtrail::config::Config {
@@ -41,11 +42,20 @@ fn prepare_run_refuses_to_clear_a_directory_that_is_not_its_output() {
     let e = prepare_run(run_paths(&out.0), &good()).err().expect("refused").to_string();
     assert!(e.contains(OUT_MARK), "{e}");
     assert!(std::path::Path::new(&out.path("notes.txt")).is_file());
-    let config = good();
-    for dir in [config.root.clone(), util::dirname(&config.root), "/".to_string()] {
+    // The audited directory and one around it, both marked as pawtrail's output, so that only the check of where they are
+    // refuses them. Throwaway copies, not the repository nor `/`: a mutant that drops the checks would remove what it is
+    // given (mutation testing runs such mutants; `/` is checked without removing anything, in
+    // run_refuses_to_clear_directories_that_are_not_its_output)
+    let around = TempDir::new("pawtrail-around-");
+    let project = around.path("project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::copy(format!("{}/tests/fixtures/good/pawtrail.json", common::root()), format!("{project}/pawtrail.json")).unwrap();
+    let config = pawtrail::config::load_config(&project).unwrap();
+    for dir in [project.clone(), around.0.clone()] {
+        std::fs::write(format!("{dir}/{OUT_MARK}"), "").unwrap();
         assert!(prepare_run(run_paths(&dir), &config).is_err(), "{dir}");
     }
-    assert!(std::path::Path::new(&format!("{}/pawtrail.json", config.root)).is_file());
+    assert!(std::path::Path::new(&format!("{project}/pawtrail.json")).is_file());
 }
 
 /// `--out` without a value is an error, not "" (the current directory, which run would clear)
@@ -68,8 +78,12 @@ fn an_option_without_its_value_is_refused_before_anything_is_removed() {
 fn the_earlier_temporary_directory_must_really_be_one() {
     let victim = TempDir::new("pawtrail-victim-");
     std::fs::create_dir(victim.path("pawtrail-tmp-x")).unwrap();
+    // `{tmp}/../<tmp's name>/<victim>/pawtrail-tmp-x`: under the temporary directory by its text and by its name, but
+    // in another directory once `..` is resolved. (It exists, at any depth of TMPDIR: otherwise every check would pass.)
     let tmp = util::tmp_dir();
-    let sneaky = format!("{tmp}/..{}/pawtrail-tmp-x", victim.0);
+    let real_tmp = util::realpath(&tmp).unwrap();
+    let sneaky = format!("{tmp}/../{}/{}/pawtrail-tmp-x", util::basename(&real_tmp), util::basename(&victim.0));
+    assert_eq!(util::realpath(&sneaky), Some(victim.path("pawtrail-tmp-x")), "the path exists");
     assert_eq!(pawtrail::run::earlier_tmp(&sneaky), None);
     let out = TempDir::new("pawtrail-out-");
     std::fs::write(out.path("tmpdir"), &sneaky).unwrap();
@@ -82,6 +96,67 @@ fn the_earlier_temporary_directory_must_really_be_one() {
     std::fs::remove_file(&link).unwrap();
     assert_eq!(pawtrail::run::earlier_tmp(&next.tmp), Some(next.tmp.clone()));
     std::fs::remove_dir_all(&next.tmp).unwrap();
+}
+
+/// run removes the earlier run's temporary directory, silently when that works (a warning is for a removal that failed).
+/// (`run --json` stops after the preparation and the lint: no sandbox needed)
+#[test]
+fn run_removes_the_earlier_temporary_directory_without_a_warning() {
+    let out = TempDir::new("pawtrail-out-");
+    let root = format!("{}/tests/fixtures/good", common::root());
+    let first = prepare_run(run_paths(&out.0), &good()).unwrap();
+    std::fs::write(format!("{}/x", first.tmp), "x").unwrap();
+    let r = Command::new(env!("CARGO_BIN_EXE_pawtrail")).env_remove("PAWTRAIL_LANG").args(["run", &root, "--out", &out.0, "--json"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&r.stderr).into_owned();
+    let next = std::fs::read_to_string(out.path("tmpdir")).unwrap();
+    std::fs::remove_dir_all(next.trim()).unwrap();
+    assert!(!std::path::Path::new(&first.tmp).exists(), "the earlier temporary directory is removed");
+    assert!(!stderr.contains("pawtrail:"), "no warning: {stderr}");
+}
+
+/// The temporary directories are new each time (the names do not repeat, even in a row), and a directory that cannot be
+/// made is an error saying why (not a retry: only a name taken already is retried)
+#[test]
+fn temporary_directories_are_new_each_time_and_their_errors_say_why() {
+    let outs: Vec<TempDir> = (0..3).map(|_| TempDir::new("pawtrail-out-")).collect();
+    let tmps: Vec<String> = outs.iter().map(|o| prepare_run(run_paths(&o.0), &good()).unwrap().tmp).collect();
+    for t in &tmps {
+        assert!(std::path::Path::new(t).is_dir() && util::basename(t).starts_with("pawtrail-tmp-"), "{t}");
+        std::fs::remove_dir_all(t).unwrap();
+    }
+    assert!(tmps[0] != tmps[1] && tmps[1] != tmps[2] && tmps[0] != tmps[2], "{tmps:?}");
+    let out = TempDir::new("pawtrail-out-");
+    let root = format!("{}/tests/fixtures/good", common::root());
+    let r = Command::new(env!("CARGO_BIN_EXE_pawtrail"))
+        .env_remove("PAWTRAIL_LANG")
+        .env("TMPDIR", "/no-such-dir-pawtrail")
+        .args(["run", &root, "--out", &out.0, "--json"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&r.stderr);
+    assert_eq!(r.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("/no-such-dir-pawtrail/pawtrail-tmp-") && stderr.contains("No such file or directory"), "{stderr}");
+}
+
+/// Without bwrap or strace, run says which is missing and how to install it (here: a PATH without either)
+#[test]
+fn run_without_the_sandbox_tools_says_what_to_install() {
+    let out = TempDir::new("pawtrail-out-");
+    let root = format!("{}/tests/fixtures/good", common::root());
+    let r = Command::new(env!("CARGO_BIN_EXE_pawtrail"))
+        .env_remove("PAWTRAIL_LANG")
+        .env("PATH", "/no-such-dir-pawtrail")
+        .args(["run", &root, "--out", &out.0])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&r.stderr);
+    if let Ok(t) = std::fs::read_to_string(out.path("tmpdir")) {
+        if t.contains("pawtrail-tmp-") {
+            let _ = std::fs::remove_dir_all(t.trim());
+        }
+    }
+    assert_eq!(r.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("bwrap is not installed (on Debian/Ubuntu: sudo apt-get install bubblewrap strace)"), "{stderr}");
 }
 
 #[test]
@@ -411,9 +486,32 @@ fn the_recording_self_check_names_what_the_records_lack() {
     let lacking: Vec<&str> = all.iter().copied().filter(|l| !l.contains("fchmod(") && !l.contains("sendto(") && !l.contains("EROFS")).collect();
     std::fs::write(&pp.strace, lacking.join("\n")).unwrap();
     assert_eq!(pawtrail::run::check_probe(&p, "/r", false), ["a mode through a descriptor", "a write the sandbox denied", "a datagram"]);
-    // For a JavaScript tool: Node's write, in strace's records and in the hook's
+    // Each step by its own syscall and target: a datagram is not a connection, the probe's own start is not the program it
+    // starts, a write elsewhere is not the probe's
+    let without = |cut: &[&str]| -> Vec<String> {
+        let kept: Vec<&str> = all.iter().copied().filter(|l| !cut.iter().any(|c| l.contains(c))).collect();
+        std::fs::write(&pp.strace, kept.join("\n")).unwrap();
+        pawtrail::run::check_probe(&p, "/r", false)
+    };
+    assert_eq!(without(&["connect("]), ["a connection"]);
+    assert_eq!(without(&["/usr/bin/true"]), ["a started process"]);
+    // For a JavaScript tool: Node's write, in strace's records and in the hook's (a record of another write is not it); and
+    // the program started is node
     let js = check_probe_js(&p, &pp, &all);
-    assert_eq!(js, ["Node's write", "the JS hook's record of Node's write"]);
+    assert_eq!(js, ["a started process", "Node's write", "the JS hook's record of Node's write"]);
+    let mut with_node: Vec<&str> = all.to_vec();
+    with_node.extend([
+        r#"2  execve("/usr/bin/node", ["node", "-e", "x"], 0x0 /* 3 vars */) = 0"#,
+        r#"2  openat(AT_FDCWD</r>, "/t/pawtrail-probe-js", O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, 0666) = 3</t/pawtrail-probe-js>"#,
+    ]);
+    let hook = |target: &str| {
+        let rec = serde_json::json!({ "seq": 1, "pid": 2, "kind": "fs.write", "op": "writeFile", "target": target });
+        std::fs::write(format!("{}/hook-2-1.jsonl", pp.hook), format!("{rec}\n")).unwrap();
+    };
+    hook("/t/other");
+    assert_eq!(check_probe_js(&p, &pp, &with_node), ["the JS hook's record of Node's write"]);
+    hook("/t/pawtrail-probe-js");
+    assert_eq!(check_probe_js(&p, &pp, &with_node), Vec::<String>::new());
     std::fs::remove_file(&pp.strace).unwrap();
     assert_eq!(pawtrail::run::check_probe(&p, "/r", false), [format!("{}: missing", pp.strace)]);
 }
@@ -447,5 +545,51 @@ fn a_broken_recording_fails_the_run() {
         if t.contains("pawtrail-tmp-") {
             let _ = std::fs::remove_dir_all(t.trim());
         }
+    }
+}
+
+/// For a JavaScript tool the probe runs Node with the JS hook (its record is in the probe's hook logs); without V8
+/// coverage (no Node process wrote any), the report has no coverage rather than every file "not loaded"
+#[test]
+fn a_javascript_tool_probes_node_and_coverage_needs_node_coverage() {
+    let ok = Command::new("bwrap").args(["--ro-bind", "/", "/", "--unshare-net", "true"]).output().is_ok_and(|o| o.status.success())
+        && Command::new("strace").args(["-o", "/dev/null", "true"]).output().is_ok_and(|o| o.status.success());
+    if !ok {
+        assert!(std::env::var("PAWTRAIL_REQUIRE_SANDBOX").is_err(), "bwrap (with user namespaces) and strace are required");
+        eprintln!("skipped: needs bwrap and strace");
+        return;
+    }
+    let root = format!("{}/tests/fixtures/good", common::root());
+    let out = TempDir::new("pawtrail-probe-node-");
+    let (code, text) = pawtrail(&["run", &root, "--out", &out.0]);
+    if let Ok(t) = std::fs::read_to_string(out.path("tmpdir")) {
+        if t.contains("pawtrail-tmp-") {
+            let _ = std::fs::remove_dir_all(t.trim());
+        }
+    }
+    assert_eq!(code, Some(0), "{text}");
+    let logs: String = std::fs::read_dir(out.path("probe/hook")).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+    assert!(logs.contains(pawtrail::run::PROBE_JS), "the probe's Node wrote through the hook: {logs}");
+    let report = |out: &TempDir| -> Value { serde_json::from_str(&std::fs::read_to_string(out.path("report.json")).unwrap()).unwrap() };
+    assert!(report(&out)["coverage"].is_array());
+    for e in std::fs::read_dir(out.path("coverage")).unwrap() {
+        std::fs::remove_file(e.unwrap().path()).unwrap();
+    }
+    let (code, text) = pawtrail(&["verify", &root, "--out", &out.0]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(report(&out).get("coverage").is_none_or(|c| c.is_null()), "{}", report(&out)["coverage"]);
+}
+
+/// The home and the temporary directory come from HOME and TMPDIR (a trailing slash aside): run refuses to clear them
+#[test]
+fn run_takes_home_and_tmpdir_from_the_environment() {
+    let root = format!("{}/tests/fixtures/good", common::root());
+    let dir = TempDir::new("pawtrail-env-");
+    for (var, value) in [("HOME", dir.0.clone()), ("TMPDIR", dir.0.clone()), ("TMPDIR", format!("{}/", dir.0))] {
+        let r =
+            Command::new(env!("CARGO_BIN_EXE_pawtrail")).env_remove("PAWTRAIL_LANG").env(var, &value).args(["run", &root, "--out", &dir.0]).output().unwrap();
+        let text = String::from_utf8_lossy(&r.stderr).into_owned();
+        assert_eq!(r.status.code(), Some(2), "{var}={value}: {text}");
+        assert!(text.contains("run clears the output directory"), "{var}={value}: {text}");
     }
 }
