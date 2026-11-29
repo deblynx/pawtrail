@@ -5,7 +5,9 @@ use regex::Regex;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-pub const STRACE_SYSCALLS: [&str; 31] = [
+/// The syscalls strace records: every one that creates, changes or removes a file or its metadata, connects or sends, or
+/// starts a process. (A syscall with no name on the machine's architecture is skipped: strace's "?" prefix, see run.rs)
+pub const STRACE_SYSCALLS: [&str; 49] = [
     "open",
     "openat",
     "openat2",
@@ -37,6 +39,24 @@ pub const STRACE_SYSCALLS: [&str; 31] = [
     "clone3",
     "fork",
     "vfork",
+    "fchmodat2",
+    "chown",
+    "lchown",
+    "fchownat",
+    "fchmod",
+    "fchown",
+    "utime",
+    "utimes",
+    "utimensat",
+    "futimesat",
+    "mknod",
+    "mknodat",
+    "setxattr",
+    "lsetxattr",
+    "fsetxattr",
+    "removexattr",
+    "lremovexattr",
+    "fremovexattr",
 ];
 
 #[derive(Clone, Debug)]
@@ -140,9 +160,23 @@ fn split_args(s: &str) -> Vec<String> {
     let mut out = vec![];
     let mut depth = 0i32;
     let mut in_str = false;
+    // A descriptor's path as -y prints it (`3</a/b>`, `AT_FDCWD</w>`): any character but an unescaped `>` (strace escapes
+    // `<`, `>` and `"` there), so brackets, commas and quotes in a file name are not the arguments' structure
+    let mut in_fd = false;
     let mut cur = String::new();
     let mut it = s.chars();
     while let Some(c) = it.next() {
+        if in_fd {
+            cur.push(c);
+            if c == '\\' {
+                if let Some(n) = it.next() {
+                    cur.push(n);
+                }
+            } else if c == '>' {
+                in_fd = false;
+            }
+            continue;
+        }
         if in_str {
             cur.push(c);
             if c == '\\' {
@@ -152,6 +186,12 @@ fn split_args(s: &str) -> Vec<String> {
             } else if c == '"' {
                 in_str = false;
             }
+            continue;
+        }
+        // (outside a string only: a "<" in a quoted file name is just a character)
+        if c == '<' && (cur.ends_with(|p: char| p.is_ascii_digit()) || cur.ends_with("AT_FDCWD")) {
+            in_fd = true;
+            cur.push(c);
             continue;
         }
         match c {
@@ -462,16 +502,32 @@ pub fn parse_strace(text: &str, initial_cwd: &str) -> StraceResult {
                 let dir = if at { dirfd(arg(0)) } else { p.cwd.clone() };
                 add("fs.write", fd_path.unwrap_or_else(|| join(dir.as_deref(), &file)));
             }
-            "mkdir" | "unlink" | "rmdir" | "truncate" | "chmod" => {
+            "mkdir" | "unlink" | "rmdir" | "truncate" | "chmod" | "chown" | "lchown" | "utime" | "utimes" | "mknod" | "setxattr" | "lsetxattr"
+            | "removexattr" | "lremovexattr" => {
                 if let Some(file) = str_arg(arg(0)) {
                     add("fs.write", join(p.cwd.as_deref(), &file));
                 }
             }
-            "mkdirat" | "unlinkat" | "fchmodat" => {
+            "mkdirat" | "unlinkat" | "fchmodat" | "fchmodat2" | "fchownat" | "mknodat" | "futimesat" => {
                 if let Some(file) = str_arg(arg(1)) {
                     add("fs.write", join(dirfd(arg(0)).as_deref(), &file));
                 }
             }
+            // The metadata of a file through a descriptor (works on one opened read-only): the descriptor's path, from -y
+            "fchmod" | "fchown" | "fsetxattr" | "fremovexattr" => {
+                if let Some(d) = dirfd(arg(0)) {
+                    add("fs.write", d);
+                }
+            }
+            // utimensat(fd, NULL, ...) is futimens: the descriptor's own file
+            "utimensat" => match str_arg(arg(1)) {
+                Some(file) => add("fs.write", join(dirfd(arg(0)).as_deref(), &file)),
+                None => {
+                    if let Some(d) = dirfd(arg(0)) {
+                        add("fs.write", d);
+                    }
+                }
+            },
             "rename" | "link" | "symlink" => {
                 if let Some(b) = str_arg(arg(1)) {
                     add("fs.write", join(p.cwd.as_deref(), &b));
@@ -574,5 +630,24 @@ mod tests {
         );
         assert_eq!(r.procs[&102].parent, Some(100));
         assert_eq!(r.procs[&102].argv.as_ref().unwrap()[2], "x");
+    }
+
+    /// File names with what the arguments' structure is made of, as strace prints them (taken from strace 6.8): a
+    /// descriptor's path is one argument whatever it holds (strace escapes <, > and " there)
+    #[test]
+    fn descriptors_paths_with_brackets_commas_and_quotes() {
+        let log = [
+            r#"1  fchmod(20</t/odd)d,ir/a]b>, 0600) = 0"#,
+            r#"1  fchmod(20</t/odd)d,ir/c)d,e>, 0600) = 0"#,
+            r#"1  fchmod(20</t/odd)d,ir/f\76g\74h>, 0600) = 0"#,
+            r#"1  fchmod(20</t/odd)d,ir/i\"j>, 0600) = 0"#,
+            r#"1  mkdirat(7</t/odd)d,ir>, "sub", 0777) = 0"#,
+            r#"1  openat(AT_FDCWD</t/a,b)>, "x[1]", O_WRONLY|O_CREAT, 0666) = 3</t/a,b)/x[1]>"#,
+            r#"1  unlinkat(7</t/q\"r>, "s<t\"u", 0) = 0"#,
+        ]
+        .join("\n");
+        let r = parse_strace(&log, "/w");
+        let got: Vec<&str> = r.events.iter().map(|e| e.target.as_str()).collect();
+        assert_eq!(got, ["/t/odd)d,ir/a]b", "/t/odd)d,ir/c)d,e", "/t/odd)d,ir/f>g<h", "/t/odd)d,ir/i\"j", "/t/odd)d,ir/sub", "/t/a,b)/x[1]", "/t/q\"r/s<t\"u"]);
     }
 }

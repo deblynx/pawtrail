@@ -223,6 +223,18 @@ function patchFs(api, suffixes) {
 patchFs(fs, ['', 'Sync']);
 patchFs(fs.promises, ['']);
 wrap(fs, 'createWriteStream', (a) => record('fs.write', 'createWriteStream', abs(a[0]), { params: params(a, [0]) }));
+// Through a descriptor: a file's metadata can be changed through one opened read-only. The target is the descriptor's path
+const readlinkSync = fs.readlinkSync;
+function fdPath(fd) {
+  try {
+    return readlinkSync(`/proc/self/fd/${fd}`);
+  } catch {
+    return `fd:${fd}`;
+  }
+}
+for (const name of ['fchmod', 'fchown', 'futimes', 'ftruncate']) {
+  for (const s of ['', 'Sync']) wrap(fs, name + s, (a) => record('fs.write', name, fdPath(a[0]), { params: params(a, [0]) }));
+}
 
 // --- net / tls: outgoing connections (http, https, undici and fetch all end up here) ---
 function connTarget(args) {

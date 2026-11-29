@@ -84,6 +84,7 @@ flowchart LR
 | `strace.log` | strace(サンドボックスの外) | 記録したすべての syscall。`-y`(ファイル記述子のパス)と、Rust のツールでは `-k`(スタック)付き |
 | `hook/hook-<pid>-<n>.jsonl` | JS フック(サンドボックスの中) | 1 行 1 件の JSON: `kind`(`start`・`fs.write`・`net`・`exec` など)、`op`、`target`、`pid`、`test`、`stack`、`params`(秘密を伏せた引数)など |
 | `coverage/*.json` | V8(サンドボックスの中) | すべての Node.js プロセスの `NODE_V8_COVERAGE` の出力 |
+| `probe/` | `run` | 記録の自己点検: その strace の記録、JS フックと V8 の記録(README の「記録の自己点検」を参照) |
 | `exit-code` | `run` | テストのコマンドの終了コード |
 | `tmpdir` | `run` | サンドボックスの `TMPDIR` の場所(OS の一時ディレクトリの中)。`verify` が `{tmp}` を展開し、次の `run` が消すために使う |
 | `report.md`、`comment.md`、`report.html` | `run`、`verify` | レポート。`--lang` の言語で書く |

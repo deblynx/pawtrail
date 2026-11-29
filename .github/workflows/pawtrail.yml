@@ -78,6 +78,49 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+  # The tests (sandboxed audits of the fixtures and the recording self-check included) on the other Ubuntu and Node.js
+  # versions: strace, bubblewrap, the kernel and Node all change what pawtrail reads. (audit runs Ubuntu 22.04 and Node 22.)
+  compat:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+        node: [22, 24]
+        exclude:
+          - os: ubuntu-22.04
+            node: 22
+    name: compat (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Install bubblewrap and strace
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap strace
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          strace -V | head -1; bwrap --version; uname -r; node --version
+      - name: Rust toolchain
+        run: rustup toolchain install
+      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: pawtrail-compat-${{ matrix.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+      - name: Tests
+        env:
+          PAWTRAIL_REQUIRE_SANDBOX: '1'
+        run: cargo test --release --locked
+
   # The coverage of pawtrail's own Rust code, measured with cargo-llvm-cov while the tests run (the sandbox tests included),
   # in the job summary, with floors a little below where it is (lines 96.0%, functions 94.2% when they were set). (The
   # coverage in the self-audit's report is of the JavaScript in assets/ only.)

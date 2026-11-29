@@ -52,6 +52,11 @@ fn url_path() -> impl Strategy<Value = String> {
     prop::collection::vec(part, 1..5).prop_map(|parts| format!("/{}", parts.join("/")))
 }
 
+/// The number of cases of a property; PAWTRAIL_PROPTEST_CASES sets a smaller (or larger) one, e.g. for mutation testing
+fn cases(default: u32) -> u32 {
+    std::env::var("PAWTRAIL_PROPTEST_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+}
+
 fn sample<S: Strategy>(s: S, n: usize) -> Vec<S::Value> {
     let mut runner = TestRunner::deterministic();
     (0..n).map(|_| s.new_tree(&mut runner).unwrap().current()).collect()
@@ -122,7 +127,7 @@ fn util_behaves_like_node() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 2000, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: cases(2000), ..ProptestConfig::default() })]
 
     /// Normalizing twice is normalizing once; resolve is always absolute and normalized
     #[test]
@@ -348,7 +353,7 @@ const OPERATION_RULES: [&str; 8] = [
 ];
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 3000, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: cases(3000), ..ProptestConfig::default() })]
 
     /// For any run: verify does not fail; it gives the same result twice; every failing operation shows up in the list of
     /// captures with the same count; ignoring everything leaves no failing operation; no secret reaches the reports
@@ -417,7 +422,7 @@ fn target_segments() -> impl Strategy<Value = Vec<&'static str>> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 5000, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: cases(5000), ..ProptestConfig::default() })]
 
     /// Path patterns mean what the documentation says, for any pattern and path
     #[test]
@@ -465,7 +470,7 @@ fn harmless_word() -> impl Strategy<Value = String> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 3000, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: cases(3000), ..ProptestConfig::default() })]
 
     /// Any text, as strace prints it, decodes back to itself
     #[test]

@@ -54,6 +54,10 @@ fn write(path: &str, text: &str) -> Result<()> {
 }
 
 fn main_inner(argv: Vec<String>) -> Result<i32> {
+    // The recording self-check, run by run in the sandbox (not for people)
+    if argv.first().map(String::as_str) == Some("__probe") {
+        return Ok(run::probe(argv.get(1).map(String::as_str) == Some("node")));
+    }
     let Some(cmd) = argv.first().cloned() else {
         println!("{USAGE}");
         return Ok(2);
@@ -121,6 +125,11 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
     }
 
     let exit_file = util::join(&[&p.out, "exit-code"]);
+    // A tool with JavaScript sources: the probe also checks Node with the JS hook
+    let with_node = l.files.iter().any(|f| !f.ends_with(".rs"));
+    if cmd == "run" {
+        run::run_probe(&config, &p, &vars.map, with_node)?;
+    }
     let exit_code: Option<i64> = if cmd == "run" {
         let code = run::run_sandboxed(&config, &p, &vars.map, l.files.iter().any(|f| f.ends_with(".rs")))?;
         write(&exit_file, &code.to_string())?;
@@ -138,6 +147,13 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
         None => missing.push(format!("{}: missing", p.strace)),
         Some(s) if !s.started => missing.push(format!("{}: the tests' command never started", p.strace)),
         Some(_) => {}
+    }
+    // The recording self-check of the run (records made by hand, or by an earlier version, have none)
+    if util::exists(&run::probe_paths(&p).out) {
+        let lacking = run::check_probe(&p, &config.root, with_node);
+        if !lacking.is_empty() {
+            missing.push(format!("the recording self-check did not see: {}", lacking.join(", ")));
+        }
     }
     // V8 coverage of the JavaScript and TypeScript sources, when a Node process ran (Rust coverage is not measured yet)
     let js_files: Vec<String> = l.files.iter().filter(|f| !f.ends_with(".rs")).cloned().collect();

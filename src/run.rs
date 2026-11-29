@@ -20,7 +20,7 @@ const HOOK_SOURCE: &str = include_str!("../assets/hook.mjs");
 pub const OUT_MARK: &str = ".pawtrail-out";
 
 /// What an output directory of earlier versions (without the mark) may hold
-const OUT_FILES: [&str; 9] = ["hook", "coverage", "strace.log", "tmpdir", "exit-code", "report.md", "report.json", "report.html", "comment.md"];
+const OUT_FILES: [&str; 10] = ["hook", "coverage", "strace.log", "tmpdir", "exit-code", "report.md", "report.json", "report.html", "comment.md", "probe"];
 
 pub struct RunPaths {
     pub out: String,
@@ -154,7 +154,12 @@ pub fn sandbox_args(config: &Config, p: &RunPaths, vars: &Vars, hook: &str, stac
         args.push("-k".into());
     }
     let extra: &[&str] = if stacks { &["rt_sigprocmask"] } else { &[] };
-    args.extend(["-e".into(), format!("trace={}", [&STRACE_SYSCALLS[..], extra].concat().join(","))]);
+    // "?": a syscall the architecture does not have (open, chown, ... on arm64) is skipped, not an error
+    let names: Vec<String> = [&STRACE_SYSCALLS[..], extra].concat().iter().map(|n| format!("?{n}")).collect();
+    args.extend(["-e".into(), format!("trace={}", names.join(","))]);
+    // io_uring does file and network operations without a syscall of their own, so strace could not see them: every
+    // io_uring_setup fails (as on a kernel without io_uring), and programs fall back to plain syscalls (libuv does)
+    args.extend(["-e", "inject=io_uring_setup:error=ENOSYS"].map(String::from));
     args.extend(["-o".into(), p.strace.clone(), "--".into(), "bwrap".into()]);
     let node_options = format!("{} --import=\"{hook}\"", std::env::var("NODE_OPTIONS").unwrap_or_default()).trim().to_string();
     args.extend(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"].map(String::from));
@@ -175,6 +180,123 @@ pub fn sandbox_args(config: &Config, p: &RunPaths, vars: &Vars, hook: &str, stac
     args.push("--".into());
     args.extend(config.command.iter().cloned());
     Ok(args)
+}
+
+// --- The recording self-check ---
+//
+// Before the tests, a probe runs in the same sandbox under the same strace: `pawtrail __probe` writes, changes a mode
+// (by path and through a descriptor), renames, removes, tries to write where the sandbox denies it, connects, sends a
+// datagram and starts a process (Node with the JS hook, for a tool with JavaScript sources, which writes a file too).
+// Each must show up in its records; what does not is a finding (records-missing). So a strace whose output pawtrail no
+// longer reads, a sandbox that does not deny, or a hook that does not load is a failure on any machine, not a quiet pass.
+
+/// Where the probe's records go, in the output directory
+pub const PROBE_DIR: &str = "probe";
+/// The files the probe writes in the sandbox's temporary directory, and where the sandbox denies it
+pub const PROBE_FILE: &str = "pawtrail-probe-file";
+pub const PROBE_MOVED: &str = "pawtrail-probe-moved";
+pub const PROBE_JS: &str = "pawtrail-probe-js";
+pub const PROBE_DENIED: &str = "/pawtrail-probe-denied";
+/// A port nothing listens on, on the loopback (the connection is refused, the datagram dropped: both are syscalls)
+pub const PROBE_TARGET: &str = "127.0.0.1:9";
+
+pub fn probe_paths(p: &RunPaths) -> RunPaths {
+    let out = util::join(&[&p.out, PROBE_DIR]);
+    RunPaths {
+        tmp: p.tmp.clone(),
+        hook: util::join(&[&out, "hook"]),
+        strace: util::join(&[&out, "strace.log"]),
+        coverage: util::join(&[&out, "coverage"]),
+        out,
+    }
+}
+
+/// Runs the probe in the sandbox, as the tests will run (`with_node`: for a tool with JavaScript sources)
+pub fn run_probe(config: &Config, p: &RunPaths, vars: &Vars, with_node: bool) -> Result<()> {
+    let pp = probe_paths(p);
+    // pawtrail: fs.write ** -- the probe's records, in the output directory given with --out
+    std::fs::create_dir_all(&pp.hook)?;
+    // pawtrail: fs.write ** -- the probe's records, in the output directory given with --out
+    std::fs::create_dir_all(&pp.coverage)?;
+    let exe = std::env::current_exe()?.to_string_lossy().into_owned();
+    let mut command = vec![exe, "__probe".to_string()];
+    if with_node {
+        command.push("node".into());
+    }
+    let probe = Config { command, env: vec![], writable: vec![], ..config.clone() };
+    run_sandboxed(&probe, &pp, vars, false)?;
+    Ok(())
+}
+
+/// What the probe's records lack: the steps that did not show up (empty when the recording works)
+pub fn check_probe(p: &RunPaths, root: &str, with_node: bool) -> Vec<String> {
+    let pp = probe_paths(p);
+    let Some(st) = crate::verify::read_strace(&pp.strace, root) else { return vec![format!("{}: missing", pp.strace)] };
+    let seen = |kind: &str, syscalls: &[&str], target: &dyn Fn(&str) -> bool, denied: bool| {
+        st.events.iter().any(|e| e.kind == kind && syscalls.iter().any(|s| e.syscall == *s) && target(&e.target) && (!e.ok) == denied)
+    };
+    let ends = |name: &'static str| move |t: &str| t.ends_with(&format!("/{name}"));
+    let net = |t: &str| t == PROBE_TARGET;
+    let mut missing = vec![];
+    let mut want = |what: &str, ok: bool| {
+        if !ok {
+            missing.push(what.to_string());
+        }
+    };
+    want("a write", seen("fs.write", &["open", "openat", "openat2", "creat"], &ends(PROBE_FILE), false));
+    want("a mode", seen("fs.write", &["chmod", "fchmodat", "fchmodat2"], &ends(PROBE_FILE), false));
+    want("a mode through a descriptor", seen("fs.write", &["fchmod"], &ends(PROBE_FILE), false));
+    want("a rename", seen("fs.write", &["rename", "renameat", "renameat2"], &ends(PROBE_MOVED), false));
+    want("a removal", seen("fs.write", &["unlink", "unlinkat"], &ends(PROBE_MOVED), false));
+    want("a write the sandbox denied", seen("fs.write", &["open", "openat", "openat2", "creat"], &|t: &str| t == PROBE_DENIED, true));
+    want("a connection", st.events.iter().any(|e| e.kind == "net" && e.syscall == "connect" && net(&e.target)));
+    want("a datagram", st.events.iter().any(|e| e.kind == "net" && ["sendto", "sendmsg", "sendmmsg"].contains(&e.syscall.as_str()) && net(&e.target)));
+    want("a started process", st.events.iter().any(|e| e.kind == "exec"));
+    if with_node {
+        want("Node's write", seen("fs.write", &["open", "openat", "openat2", "creat"], &ends(PROBE_JS), false));
+        let hooked = crate::verify::read_hook_logs(&pp.hook)
+            .unwrap_or_default()
+            .iter()
+            .any(|r| r.kind == "fs.write" && r.target.as_deref().is_some_and(|t| t.ends_with(&format!("/{PROBE_JS}"))));
+        want("the JS hook's record of Node's write", hooked);
+    }
+    missing
+}
+
+/// The probe itself (`pawtrail __probe [node]`, run in the sandbox by run_probe): every step is expected to work or to be
+/// denied; its errors do not matter, its syscalls do
+pub fn probe(with_node: bool) -> i32 {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = std::env::var("TMPDIR").unwrap_or_else(|_| "/tmp".into());
+    let (file, moved) = (util::join(&[&tmp, PROBE_FILE]), util::join(&[&tmp, PROBE_MOVED]));
+    // pawtrail: fs.write {tmp}/pawtrail-probe-* -- the recording self-check: a write
+    let _ = std::fs::write(&file, "x");
+    // pawtrail: fs.write {tmp}/pawtrail-probe-* -- the recording self-check: a mode
+    let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
+    if let Ok(f) = std::fs::File::open(&file) {
+        let _ = f.set_permissions(std::fs::Permissions::from_mode(0o644));
+    }
+    // pawtrail: fs.write {tmp}/pawtrail-probe-* -- the recording self-check: a rename
+    let _ = std::fs::rename(&file, &moved);
+    // pawtrail: fs.write {tmp}/pawtrail-probe-* -- the recording self-check: a removal
+    let _ = std::fs::remove_file(&moved);
+    // pawtrail: fs.write /pawtrail-probe-denied -- the recording self-check: a write the sandbox denies
+    let _ = std::fs::write(PROBE_DENIED, "x");
+    // pawtrail: net 127.0.0.1:9 -- the recording self-check: a connection (refused, nothing listens)
+    let _ = std::net::TcpStream::connect(PROBE_TARGET);
+    // pawtrail: net 127.0.0.1:* -- the recording self-check: a datagram
+    if let Ok(s) = std::net::UdpSocket::bind("127.0.0.1:0") {
+        let _ = s.send_to(b"x", PROBE_TARGET);
+    }
+    let status = if with_node {
+        let script = format!("require('fs').writeFileSync(process.env.TMPDIR + '/{PROBE_JS}', 'x')");
+        // pawtrail: exec node -- the recording self-check: Node with the JS hook, which writes a file
+        Command::new("node").args(["-e", &script]).status()
+    } else {
+        // pawtrail: exec true -- the recording self-check: a started process
+        Command::new("true").status()
+    };
+    i32::from(status.is_err())
 }
 
 /// Runs the tests in the sandbox; returns the exit code of the command

@@ -10,7 +10,7 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
-libfuzzer-sys = "0.4.13"
+libfuzzer-sys = { version = "0.4.13", features = ["arbitrary-derive"] }
 pawtrail = { path = ".." }
 serde_json = "1"
 
@@ -87,6 +87,13 @@ bench = false
 [[bin]]
 name = "config"
 path = "fuzz_targets/config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "strace_grammar"
+path = "fuzz_targets/strace_grammar.rs"
 test = false
 doc = false
 bench = false

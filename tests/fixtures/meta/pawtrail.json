@@ -1,0 +1,12 @@
+{
+  "sources": ["src"],
+  "tests": ["test"],
+  "command": ["node", "--test", "test/check.mts"],
+  "vars": { "out": "{tmp}/*" },
+  "allow": {
+    "tests": { "fs.write": ["{tmp}/**"] },
+    "runtime": { "exec": ["{node}"] },
+    "unhooked": { "exec": ["{node}"] }
+  },
+  "ignore": { "fs.write": ["/dev/**"] }
+}

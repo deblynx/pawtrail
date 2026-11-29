@@ -843,9 +843,16 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
         };
         let mut confirmed_recs: HashSet<usize> = HashSet::new();
         let mut symbolizer = Symbolizer::default();
-        let mut source_frames = |stack: &[StackEntry]| match input.symbolize {
-            Some(f) => f(stack),
-            None => symbolizer.stack(stack),
+        // The source frames of each physical frame of a stack (an address, and the functions inlined there, innermost first)
+        let mut source_frames = |stack: &[StackEntry]| -> Vec<Vec<SourceFrame>> {
+            stack
+                .iter()
+                .enumerate()
+                .map(|(i, e)| match input.symbolize {
+                    Some(f) => f(std::slice::from_ref(e)),
+                    None => symbolizer.frames(e, i > 0),
+                })
+                .collect()
         };
         // Line tables of other programs (Node's libuv, a C library built with debug info): not the tool's code, nor a crate
         let root_prefix = format!("{}/", root.trim_end_matches('/'));
@@ -873,21 +880,37 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
             let process = describe(&st, p);
             // A process without the JS hook, but with stacks (strace -k): the frames outside the standard library, innermost
             // first. An exec: where the child was started (its own stack after a fork, else the parent's at the spawn)
-            let rust: Option<Vec<SourceFrame>> = if hooked.contains(&owner) || (e.stack.is_empty() && e.kind != "exec") {
+            //
+            // With the frames, the test code at the first physical frame outside the standard library, if there is some: in
+            // an optimized build the line tables may put the call inside a dependency's code inlined into a test (a
+            // `json!(..).to_string()` next to it), but test code is never inlined into a dependency, so the call is the test's
+            let rust: Option<(Vec<SourceFrame>, Option<SourceFrame>)> = if hooked.contains(&owner) || (e.stack.is_empty() && e.kind != "exec") {
                 None
             } else {
                 let mut stacks = vec![&e.stack];
                 if e.kind == "exec" {
                     stacks.extend(strace.procs.get(&e.pid).map(|c| c.spawn_stacks.iter().collect::<Vec<_>>()).unwrap_or_default());
                 }
-                stacks
-                    .into_iter()
-                    .map(|s| source_frames(s).into_iter().filter(|f| origin(&f.file) != Origin::Std && !foreign(f)).collect::<Vec<_>>())
-                    .find(|f| !f.is_empty())
+                stacks.into_iter().find_map(|s| {
+                    let keep = |f: &SourceFrame| origin(&f.file) != Origin::Std && !foreign(f);
+                    let groups: Vec<Vec<SourceFrame>> = source_frames(s).into_iter().map(|g| g.into_iter().filter(keep).collect::<Vec<_>>()).collect();
+                    let test =
+                        groups.iter().find(|g| !g.is_empty()).and_then(|g| g.iter().find(|f| origin(&f.file) == Origin::Own && in_test_code(f)).cloned());
+                    let frames: Vec<SourceFrame> = groups.into_iter().flatten().collect();
+                    (!frames.is_empty()).then_some((frames, test))
+                })
             };
             // Decide for those frames like for the JS hook's: the rule (if any), what it passed by, the site and the package
-            let mut rust_decision = |frames: &[SourceFrame]| -> Result<Decision> {
+            let mut rust_decision = |frames: &[SourceFrame], test: &Option<SourceFrame>| -> Result<Decision> {
                 let frame = |f: &SourceFrame| Frame { file: f.file.clone(), line: f.line };
+                if let Some(t) = test {
+                    let site = Some(rel(&frame(t)));
+                    return Ok(if allowed(&config.allow.tests, e.kind, &e.target)? {
+                        (None, "allow.tests".into(), site, None)
+                    } else {
+                        (Some("test-not-allowed"), String::new(), site, None)
+                    });
+                }
                 let first = &frames[0];
                 let pkg = match origin(&first.file) {
                     Origin::Crate(c) => Some(c),
@@ -937,7 +960,7 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
                 cut_stacks += 1;
             }
             let decided = match &rust {
-                Some(frames) if !allowed(&config.ignore, e.kind, &e.target)? => Some(rust_decision(frames)?),
+                Some((frames, test)) if !allowed(&config.ignore, e.kind, &e.target)? => Some(rust_decision(frames, test)?),
                 _ => None,
             };
             let (site, site_pkg) = match &decided {
@@ -953,6 +976,7 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
                 p?.spawn_stacks.iter().find_map(|s| {
                     source_frames(s)
                         .into_iter()
+                        .flatten()
                         .find(|f| crate::symbolize::origin(&f.file) == Origin::Own && !foreign(f))
                         .map(|f| rel(&Frame { file: f.file, line: f.line }))
                 })

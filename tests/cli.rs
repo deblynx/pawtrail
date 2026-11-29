@@ -95,6 +95,11 @@ fn sandbox_args_record_stacks_for_tools_without_the_js_hook() {
     assert!(!plain.contains(&"-k".to_string()) && stacks.contains(&"-k".to_string()));
     let trace = |a: &[String]| a.iter().find(|x| x.starts_with("trace=")).cloned().unwrap();
     assert!(!trace(&plain).contains("rt_sigprocmask") && trace(&stacks).contains("rt_sigprocmask"));
+    // every write syscall, each skipped where the architecture does not have it; io_uring made to fail
+    for name in ["?fchmodat2", "?chown", "?utimensat", "?mknodat", "?fsetxattr", "?sendmmsg"] {
+        assert!(trace(&plain).split(&['=', ','][..]).any(|n| n == name), "{name}");
+    }
+    assert!(plain.windows(2).any(|w| w[0] == "-e" && w[1] == "inject=io_uring_setup:error=ENOSYS"));
     assert!(plain.iter().any(|a| a == "NODE_OPTIONS") && plain.iter().any(|a| a.contains("--import=\"/h/hook.mjs\"")));
     // strace traces the sandbox from outside, in another PID namespace; inside, only the hook's logs, the coverage and
     // the temporary directory are writable, not the records
@@ -378,4 +383,69 @@ fn the_output_directory_must_not_be_a_writable_directory() {
         return;
     }
     assert!(err.contains("is inside the writable directory"), "{err}");
+}
+
+/// The recording self-check: every step of the probe must be in its records; what is not is named
+#[test]
+fn the_recording_self_check_names_what_the_records_lack() {
+    let out = TempDir::new("pawtrail-probe-");
+    let p = run_paths(&out.0);
+    let pp = pawtrail::run::probe_paths(&p);
+    std::fs::create_dir_all(&pp.hook).unwrap();
+    let all = [
+        r#"1  execve("/usr/bin/pawtrail", ["pawtrail", "__probe"], 0x0 /* 3 vars */) = 0"#,
+        r#"1  openat(AT_FDCWD</r>, "/t/pawtrail-probe-file", O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, 0666) = 3</t/pawtrail-probe-file>"#,
+        r#"1  chmod("/t/pawtrail-probe-file", 0600) = 0"#,
+        r#"1  fchmod(3</t/pawtrail-probe-file>, 0644) = 0"#,
+        r#"1  rename("/t/pawtrail-probe-file", "/t/pawtrail-probe-moved") = 0"#,
+        r#"1  unlink("/t/pawtrail-probe-moved") = 0"#,
+        r#"1  openat(AT_FDCWD</r>, "/pawtrail-probe-denied", O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, 0666) = -1 EROFS (Read-only file system)"#,
+        r#"1  connect(3<socket:[1]>, {sa_family=AF_INET, sin_port=htons(9), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 ECONNREFUSED (Connection refused)"#,
+        r#"1  sendto(3<socket:[2]>, "x", 1, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(9), sin_addr=inet_addr("127.0.0.1")}, 16) = 1"#,
+        r#"1  vfork() = 2"#,
+        r#"2  execve("/usr/bin/true", ["true"], 0x0 /* 3 vars */) = 0"#,
+    ];
+    std::fs::write(&pp.strace, all.join("\n")).unwrap();
+    assert_eq!(pawtrail::run::check_probe(&p, "/r", false), Vec::<String>::new());
+    // A strace that no longer shows what pawtrail reads: the steps it missed are named
+    let lacking: Vec<&str> = all.iter().copied().filter(|l| !l.contains("fchmod(") && !l.contains("sendto(") && !l.contains("EROFS")).collect();
+    std::fs::write(&pp.strace, lacking.join("\n")).unwrap();
+    assert_eq!(pawtrail::run::check_probe(&p, "/r", false), ["a mode through a descriptor", "a write the sandbox denied", "a datagram"]);
+    // For a JavaScript tool: Node's write, in strace's records and in the hook's
+    let js = check_probe_js(&p, &pp, &all);
+    assert_eq!(js, ["Node's write", "the JS hook's record of Node's write"]);
+    std::fs::remove_file(&pp.strace).unwrap();
+    assert_eq!(pawtrail::run::check_probe(&p, "/r", false), [format!("{}: missing", pp.strace)]);
+}
+
+fn check_probe_js(p: &pawtrail::run::RunPaths, pp: &pawtrail::run::RunPaths, all: &[&str]) -> Vec<String> {
+    std::fs::write(&pp.strace, all.join("\n")).unwrap();
+    pawtrail::run::check_probe(p, "/r", true)
+}
+
+/// A run whose recording is broken fails, saying so: here strace's records of the probe lose its datagram
+#[test]
+fn a_broken_recording_fails_the_run() {
+    let ok = Command::new("bwrap").args(["--ro-bind", "/", "/", "--unshare-net", "true"]).output().is_ok_and(|o| o.status.success())
+        && Command::new("strace").args(["-o", "/dev/null", "true"]).output().is_ok_and(|o| o.status.success());
+    if !ok {
+        assert!(std::env::var("PAWTRAIL_REQUIRE_SANDBOX").is_err(), "bwrap (with user namespaces) and strace are required");
+        eprintln!("skipped: needs bwrap and strace");
+        return;
+    }
+    let root = format!("{}/tests/fixtures/good", common::root());
+    let out = TempDir::new("pawtrail-broken-");
+    let (code, text) = pawtrail(&["run", &root, "--out", &out.0]);
+    assert_eq!(code, Some(0), "{text}");
+    let log = out.path("probe/strace.log");
+    let kept: Vec<String> = std::fs::read_to_string(&log).unwrap().lines().filter(|l| !l.contains("sendto(")).map(String::from).collect();
+    std::fs::write(&log, kept.join("\n")).unwrap();
+    let (code, text) = pawtrail(&["verify", &root, "--out", &out.0]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("the recording self-check did not see: a datagram"), "{text}");
+    if let Ok(t) = std::fs::read_to_string(out.path("tmpdir")) {
+        if t.contains("pawtrail-tmp-") {
+            let _ = std::fs::remove_dir_all(t.trim());
+        }
+    }
 }

@@ -1,0 +1,2 @@
+# cargo-mutants settings: see docs/mutation-testing.md
+profile = "mutants"

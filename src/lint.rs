@@ -53,7 +53,7 @@ pub struct LintResult {
     pub test_code: Vec<(String, usize, usize)>,
 }
 
-const FS_WRITE: [&str; 22] = [
+const FS_WRITE: [&str; 23] = [
     "writeFile",
     "appendFile",
     "mkdir",
@@ -76,6 +76,7 @@ const FS_WRITE: [&str; 22] = [
     "ftruncate",
     "fchmod",
     "fchown",
+    "futimes",
 ];
 
 /// The kind of `name` of module `module` (`fs`, `child_process`, ... without `node:`), if it is a sink

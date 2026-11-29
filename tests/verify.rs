@@ -395,6 +395,29 @@ fn run_udp_is_judged_by_where_the_socket_was_created() {
     assert_eq!(local, [("annotation src/app.mts:5".to_string(), 1, 1)]);
 }
 
+/// A file's metadata: changed through a descriptor opened read-only (fchmod), and its times set (utimes). strace sees
+/// both, so they are confirmed, and the attempt outside the writable places is denied by the sandbox and reported
+#[test]
+fn run_metadata_changes_are_recorded_by_both() {
+    if !sandbox_ok() {
+        return;
+    }
+    let (code, report, out) = audit("meta");
+    assert_eq!(code, 1, "{out}");
+    let mut got: Vec<String> =
+        report["findings"].as_array().unwrap().iter().map(|f| format!("{} {}", f["rule"].as_str().unwrap(), f["site"].as_str().unwrap_or(""))).collect();
+    got.sort();
+    assert_eq!(got, ["sandbox-denied src/app.mts:13", "unannotated src/app.mts:13"], "{out}");
+    let fchmod: Vec<(String, u64)> = report["captures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["ops"][0] == "fchmod")
+        .map(|c| (c["basis"].as_str().unwrap().to_string(), c["confirmed"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(fchmod, [("annotation src/app.mts:6".to_string(), 1)], "the descriptor's path, and strace saw it");
+}
+
 // --- Rust tools: the stacks of strace -k, mapped to source lines ---
 
 use pawtrail::strace::StackEntry;
@@ -411,6 +434,12 @@ fn fake_symbols(stack: &[StackEntry]) -> Vec<SourceFrame> {
         (6, "/r/test/t.rs", 3),                  // test code (config.tests is ["test"] here)
         (7, "../../deps/uv/src/unix/fs.c", 369), // the line tables of another program (Node's libuv)
         (8, "/build/node/src/node.cc", 10),
+        // one address, several functions (inlined; innermost first): a dependency's code inlined into a test, and into
+        // the tool's own code
+        (9, "/home/u/.cargo/registry/src/index.crates.io-1/ureq-2.9.1/src/lib.rs", 9),
+        (9, "/r/test/t.rs", 8),
+        (10, "/home/u/.cargo/registry/src/index.crates.io-1/ureq-2.9.1/src/lib.rs", 9),
+        (10, "/r/src/b.rs", 7),
     ];
     stack.iter().flat_map(|e| table.iter().filter(|t| t.0 == e.offset).map(|t| SourceFrame { file: t.1.into(), line: t.2 })).collect()
 }
@@ -449,6 +478,29 @@ fn rust_rules(log: &str) -> Vec<String> {
     })
     .unwrap();
     v.findings.iter().map(|f| format!("{} {} {}", f.rule, f.site.as_deref().unwrap_or("-"), f.pkg.as_deref().unwrap_or("-"))).collect()
+}
+
+/// In an optimized build, the line tables can put a call inside a dependency's code inlined at that address. Inlined
+/// into a test, the call is the test's (test code is never inlined into a dependency); inlined into the tool's own code,
+/// it is the dependency's
+#[test]
+fn rust_inlined_dependency_code_in_a_test_is_the_tests() {
+    let frame = |o: u64| format!(" > /r/target/release/tool(f+0x1) [0x{o:x}]");
+    let log = |o: u64| {
+        [
+            r#"1  execve("/r/target/release/tool", ["tool"], 0x0 /* 3 vars */) = 0"#.to_string(),
+            r#"1  openat(AT_FDCWD</r>, "/tmp-x/t", O_WRONLY|O_CREAT, 0666) = 3</tmp-x/t>"#.to_string(),
+            frame(1),
+            frame(o),
+        ]
+        .join("\n")
+    };
+    assert_eq!(
+        rust_rules(&log(9)),
+        ["uncovered src/a.mts:19 -", "uncovered src/a.mts:29 -", "uncovered src/a.mts:9 -"],
+        "the test's write, allowed by allow.tests"
+    );
+    assert_eq!(rust_rules(&log(10))[0], "dependency-not-allowed src/b.rs:7 ureq");
 }
 
 #[test]

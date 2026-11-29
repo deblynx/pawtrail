@@ -84,6 +84,7 @@ Two files in `assets/` are embedded in the binary with `include_str!`:
 | `strace.log` | strace, outside the sandbox | Every recorded syscall, with `-y` (paths of file descriptors) and, for Rust tools, `-k` (stacks) |
 | `hook/hook-<pid>-<n>.jsonl` | the JS hook, inside the sandbox | One JSON object per line: `kind` (`start`, `fs.write`, `net`, `exec`, ...), `op`, `target`, `pid`, `test`, `stack`, `params` (arguments with secrets hidden), ... |
 | `coverage/*.json` | V8, inside the sandbox | `NODE_V8_COVERAGE` output of every Node.js process |
+| `probe/` | `run` | The recording self-check: its strace records, the JS hook's and V8's (see "Recording self-check" in the README) |
 | `exit-code` | `run` | The exit code of the test command |
 | `tmpdir` | `run` | Where the sandbox's `TMPDIR` was (in the OS's temporary directory), so that `verify` can expand `{tmp}` and the next `run` can delete it |
 | `report.md`, `comment.md`, `report.html` | `run`, `verify` | The reports, in the language of `--lang` |
