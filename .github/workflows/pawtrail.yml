@@ -167,6 +167,21 @@ jobs:
             cat coverage.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      # The JS hook runs in the audited Node processes, outside cargo-llvm-cov's view: its V8 coverage under its own tests,
+      # computed by pawtrail itself (verify on these records)
+      - name: Coverage of the JS hook
+        run: |
+          d="$RUNNER_TEMP/hookcov"
+          mkdir -p "$d/coverage" "$d/hook"
+          NODE_V8_COVERAGE="$d/coverage" cargo test --release --locked --test hook --test properties --test verify -- the_hook
+          echo 0 > "$d/exit-code"
+          printf '1  execve("/usr/bin/node", ["node"], 0x0 /* 3 vars */) = 0\n' > "$d/strace.log"
+          cargo run --release --locked -- verify . --out "$d" > /dev/null || true
+          {
+            echo '## Coverage of the JS hook (V8, under its own tests)'
+            echo
+            grep -E '^\| (File|---|assets/hook\.mjs) ' "$d/report.md" | head -3
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # Branch coverage needs nightly Rust (cargo llvm-cov --branch is unstable). It counts the conditions of if, while, && and
   # || (true and false), not match arms. For information only: nightly can break any day, so this job never fails the run

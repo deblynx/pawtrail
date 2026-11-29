@@ -10,6 +10,8 @@ All notable changes to this project are documented in this file. The format foll
 - Fixed: `**` as a segment in the middle or at the start of a path pattern needed at least one directory (`{root}/**/out.txt` did not match `{root}/out.txt`).
 - Fixed: `dirname` differed from Node's with a doubled slash before the last segment.
 - Fixed (found by fuzzing): a path pattern too long to compile made pawtrail panic, and every later match too; it is now an error naming the pattern. The cache of compiled patterns is bounded.
+- Fixed: the JS hook recorded some calls twice, when Node calls its own public functions inside them (appendFileSync calls writeFileSync, rmSync rmdirSync, exec execFile, tls.connect net's connect).
+- The JS hook has tests of its own (every wrapped function, run under the hook), and a property test checks that it masks secrets exactly as pawtrail does; lint has a table of every form of sink it recognizes.
 - A recording self-check on every run: a probe in the same sandbox under the same strace must show up in the records (writes, modes, renames, removals, a denied write, a connection, a datagram, a process, and Node with the JS hook for JavaScript tools), or the run fails. CI also runs the tests on Ubuntu 22.04 and 24.04 with Node 22 and 24.
 - strace records changes to files' metadata (mode, owner, times, extended attributes, nodes; also through a descriptor opened read-only), and makes `io_uring_setup` fail, so that no operation escapes it through io_uring. The JS hook records `fchmod`, `fchown`, `futimes` and `ftruncate` with the descriptor's path.
 - Property-based tests (`tests/properties.rs`) and fuzz targets (`fuzz/`, run in CI on every pull request and every week).

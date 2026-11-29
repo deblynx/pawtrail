@@ -226,7 +226,7 @@ cargo test --release --no-run && ./target/release/pawtrail run .
 
 - サンドボックスを入れ子にするテスト(フィクスチャを実際に監査する 2 件)は、そこでは飛ばします。1 つのプロセスを追跡できるトレーサーは 1 つだけなので、strace の下では strace が動かないためです。ほかのテスト(照合、lint、分類、レポート、CLI、実行の準備)は監査の対象です。
 - 実行時に確かめられる注釈 23 件のうち、テストで通るのは 11 件です(レポートの書き込み、実行の準備、前回の一時ディレクトリの削除、writable のディレクトリの作成など)。サンドボックスの起動など残りは、入れ子にできないテストでしか通りません。
-- JS フックが引数の秘密を伏せることを確かめるテストは、フックを入れた Node を直接起動します(`allow.tests` の `{node}`)。その Node の操作は、監査からは JS フックの無いプロセスの操作に見えます(フックの記録が監査の外に書かれるため)。
+- JS フックのテスト(`tests/hook.rs` と、秘密を伏せることを確かめるテスト)は、フックを入れた Node を直接起動します(`allow.tests` の `{node}`)。その Node の操作は、監査からは JS フックの無いプロセスの操作に見えます(フックの記録が監査の外に書かれるため)。そのため `allow.unhooked` で、それぞれの一時ディレクトリへの書き込みとループバックへの接続を許可しています。
 - 自己監査のレポートに出るカバレッジは、`assets/` の JavaScript だけのものです(pawtrail は、監査するツールの Rust のカバレッジをまだ測りません)。pawtrail 自身の Rust のコードのカバレッジは、CI の `coverage` ジョブが cargo-llvm-cov で測り、下限(行 95%、関数 93%)を確かめます。分岐のカバレッジは、`branch-coverage` ジョブが nightly の Rust で参考値として測ります。
 - わざと、lint をすり抜ける書き込み(`File::options()` で一時ディレクトリとホームへ)を `verify` に入れると、監査は「注釈の無い場所から発生」と「サンドボックスが拒否」を、発生箇所 `src/verify.rs` の行付きで失敗にしました。
 
@@ -269,6 +269,7 @@ cargo test --release   # bwrap と strace が無ければ、サンドボック�
 | `tests/units.rs` | パターン、スタック、strace(サンドボックスの外からの記録、PID 名前空間の対応付けを含む)、注釈、lint(Rust のテストコードの判定を含む)、秘密の伏せ字、カバレッジ、分類、HTML、PR コメント |
 | `tests/verify.rs` | 照合の各ルール、strace との突き合わせ(リンクと `..` の解決を含む)、カバレッジを測れなかったとき、JS フックの引数の伏せ字、テスト用の good / bad をサンドボックスで実際に監査 |
 | `tests/cli.rs` | 実行の準備(出力先と前回の一時ディレクトリを消してよいかの確認)、オプションの値の欠落、bwrap と strace の引数、記録の無い `verify` の失敗 |
+| `tests/hook.rs`、`tests/hook/hook.test.mjs` | JS フック自身のテスト(フック入りの Node で): 包んだ関数すべて(fs のパス・URL・Buffer・記述子経由、net・tls・fetch・dgram、子プロセス、Worker、アドオン)、宛先、記録に秘密が残らないこと、テスト名、1 回の呼び出しで 1 件の記録 |
 | `tests/properties.rs` | 性質ベースのテスト(proptest): パス・数・URL・文字列の補助関数を、生成した数千の入力で Node.js そのものと突き合わせる。パスのパターンを、文書どおりの意味を別に書いたモデルと突き合わせる。strace の文字列・注釈・スタック・行の範囲が元に戻ること、伏せ字のあとに秘密が残らないこと、生成したプログラムでの lint、乱数で作った実行での `verify`(同じ結果になる、失敗と全キャプチャが一致する、レポートに秘密が出ない) |
 | `fuzz/` | ファジング(cargo-fuzz、nightly): strace の出力、伏せ字、JavaScript と Rust の lint、パターン、スタック、V8 のカバレッジ、フックの記録と strace、レポート、`pawtrail.json`。PR ごとに各 1 分、毎週 各 20 分(`.github/workflows/fuzz.yml`) |
 | `tests/golden.rs` | TypeScript 実装の lint と分類の結果(`tests/golden/`)との一致。TypeScript 実装自身のソースを入力に、sink・注釈・問題と約 7800 の範囲の分類。意図した変更なら `PAWTRAIL_UPDATE_GOLDEN=1 cargo test` で書き直す |

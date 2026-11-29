@@ -849,3 +849,205 @@ fn v() { put("v", "x").unwrap(); }
         l.sinks
     );
 }
+
+/// Every way the lint recognizes a sink, and the look-alikes it must not count: one row per form, the sinks it must find
+#[test]
+fn lint_every_form_of_sink() {
+    let cases: &[(&str, &[(&str, &str)])] = &[
+        // bindings of node:fs
+        ("import fs from 'node:fs';\nfs.writeFileSync('a', 'b');", &[("fs.write", "fs.writeFileSync")]),
+        ("import * as fs from 'fs';\nfs.rmSync('a');", &[("fs.write", "fs.rmSync")]),
+        ("import { writeFile } from 'node:fs/promises';\nwriteFile('a', 'b');", &[("fs.write", "fs/promises.writeFile")]),
+        ("import { promises } from 'fs';\npromises.writeFile('a', 'b');", &[("fs.write", "fs/promises.writeFile")]),
+        ("import { promises as p } from 'fs';\np.unlink('a');", &[("fs.write", "fs/promises.unlink")]),
+        ("import fs from 'fs';\nfs.promises.mkdir('d');", &[("fs.write", "fs/promises.mkdir")]),
+        ("const fs = require('fs');\nfs.appendFileSync('a', 'b');", &[("fs.write", "fs.appendFileSync")]),
+        ("const { writeFileSync: w } = require('fs');\nw('a', 'b');", &[("fs.write", "fs.writeFileSync")]),
+        ("const { promises } = require('node:fs');\npromises.rm('a');", &[("fs.write", "fs/promises.rm")]),
+        ("import fs from 'fs';\nconst s = fs.createWriteStream('a');", &[("fs.write", "fs.createWriteStream")]),
+        ("import fs from 'fs';\nfs.futimesSync(3, 0, 0);", &[("fs.write", "fs.futimesSync")]),
+        // open: only with flags that write
+        ("import fs from 'fs';\nfs.openSync('a', 'w');", &[("fs.write", "fs.openSync")]),
+        ("import fs from 'fs';\nfs.openSync('a', flags);", &[("fs.write", "fs.openSync")]),
+        ("import fs from 'fs';\nfs.openSync('a', 'r');", &[]),
+        ("import fs from 'fs';\nfs.openSync('a');", &[]),
+        // reads are not sinks
+        ("import fs from 'fs';\nfs.readFileSync('a');\nfs.statSync('a');", &[]),
+        // processes, connections, workers, the loopholes
+        ("import cp from 'child_process';\ncp.spawn('git');", &[("exec", "child_process.spawn")]),
+        ("import { execFile } from 'node:child_process';\nexecFile('git');", &[("exec", "child_process.execFile")]),
+        ("import net from 'net';\nnet.connect(80);\nconst s = new net.Socket();", &[("net", "net.connect"), ("net", "net.Socket")]),
+        ("import http from 'http';\nhttp.get('http://x');", &[("net", "http.get")]),
+        ("import dgram from 'dgram';\ndgram.createSocket('udp4');", &[("net", "dgram.createSocket")]),
+        ("import { Worker } from 'worker_threads';\nnew Worker('./w.js');", &[("worker", "worker_threads.Worker")]),
+        ("import vm from 'vm';\nvm.runInNewContext('1');", &[("dynamic", "vm.runInNewContext")]),
+        ("import { createRequire } from 'module';\ncreateRequire(import.meta.url);", &[("dynamic", "module.createRequire")]),
+        ("process.binding('fs');", &[("dynamic", "process.binding")]),
+        ("process._linkedBinding('x');", &[("dynamic", "process._linkedBinding")]),
+        ("process.dlopen(m, 'x.node');", &[("addon", "process.dlopen")]),
+        ("fetch('http://x');", &[("net", "fetch")]),
+        ("globalThis.fetch('http://x');", &[("net", "fetch")]),
+        ("new WebSocket('ws://x');", &[("net", "WebSocket")]),
+        ("eval('1');", &[("dynamic", "eval")]),
+        ("new Function('return 1');", &[("dynamic", "Function")]),
+        ("const m = require(name);", &[("dynamic", "require(computed)")]),
+        ("const m = require('fs');", &[]),
+        ("const m = await import(name);", &[("dynamic", "import(computed)")]),
+        ("const m = await import('./x.mjs');", &[]),
+        // names that are not the module or the global: parameters, local declarations
+        ("function f(fs) {\n  fs.writeFileSync('a', 'b');\n}", &[]),
+        ("const fetch = myFetch;\nfetch('http://x');", &[]),
+        ("function eval2() {}\nfunction fetch() {}\nfetch('x');", &[]),
+        // comments, strings and types
+        ("// fs.writeFileSync('a', 'b')\nconst s = 'fs.writeFileSync(\"a\")';", &[]),
+        ("import type { WriteStream } from 'fs';\nlet w: WriteStream;", &[]),
+    ];
+    let mut wrong = vec![];
+    for (src, want) in cases {
+        let (sinks, _, _) = lint_file("/r/src/a.mts", src);
+        let got: Vec<(&str, &str)> = sinks.iter().map(|s| (s.kind, s.api.as_str())).collect();
+        if got != *want {
+            wrong.push(format!("{src:?}\n  want {want:?}\n  got  {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Which files the lint reads in a source directory: JavaScript, TypeScript and Rust sources, not declaration files, not
+/// node_modules nor hidden directories
+#[test]
+fn lint_reads_the_sources_and_only_them() {
+    let dir = TempDir::new("pawtrail-lintdir-");
+    for f in [
+        "src/a.mts",
+        "src/b.ts",
+        "src/c.cjs",
+        "src/d.jsx",
+        "src/e.rs",
+        "src/types.d.ts",
+        "src/types.d.mts",
+        "src/readme.md",
+        "src/node_modules/x/i.js",
+        "src/.cache/j.js",
+    ] {
+        let p = dir.path(f);
+        std::fs::create_dir_all(std::path::Path::new(&p).parent().unwrap()).unwrap();
+        std::fs::write(&p, "").unwrap();
+    }
+    let r = pawtrail::lint::lint(&dir.0, &["src".to_string()]).unwrap();
+    let mut files: Vec<String> = r.files.iter().map(|f| f.trim_start_matches(&format!("{}/", dir.0)).to_string()).collect();
+    files.sort();
+    assert_eq!(files, ["src/a.mts", "src/b.ts", "src/c.cjs", "src/d.jsx", "src/e.rs"]);
+}
+
+/// The time report.html says it was made, as JavaScript's Date#toISOString writes it: leap years (2000 and 2024, not
+/// 2100), the ends of days, months and years, milliseconds
+#[test]
+fn iso_time_is_date_to_iso_string() {
+    let at = |ms: u64| report::iso_time(std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms));
+    for (ms, want) in [
+        (0, "1970-01-01T00:00:00.000Z"),
+        (68169599999, "1972-02-28T23:59:59.999Z"),
+        (946684799999, "1999-12-31T23:59:59.999Z"),
+        (951782400000, "2000-02-29T00:00:00.000Z"),
+        (1709251199999, "2024-02-29T23:59:59.999Z"),
+        (1795872377123, "2026-11-28T13:26:17.123Z"),
+        (4107542400000, "2100-03-01T00:00:00.000Z"),
+        (253402300799000, "9999-12-31T23:59:59.000Z"),
+    ] {
+        assert_eq!(at(ms), want, "{ms}");
+    }
+}
+
+/// The small decisions of the reports: an empty origin is no "started by", a failure's detail in parentheses (with a
+/// space in report.md, not in the comment in Japanese), an empty code is no code, the test code's rows apart, a
+/// report with nothing reported has no section for it, and stacks strace could not follow only when there are some
+#[test]
+fn reports_small_decisions() {
+    let f = |origin: Option<&str>, detail: Option<&str>| Finding {
+        rule: "sandbox-denied",
+        fail: true,
+        kind: Some("net".into()),
+        origin: origin.map(String::from),
+        detail: detail.map(String::from),
+        targets: strings(&["1.2.3.4:80"]),
+        count: 1,
+        ..Default::default()
+    };
+    let s = summary();
+    let md = |findings: &[Finding], lang| report::markdown(findings, &s, &[], None, None, "/r", lang);
+    let en = md(&[f(Some(""), Some("ENETUNREACH")), f(Some("src/a.mts:3"), None)], Lang::En);
+    assert!(en.contains("| An attempt the sandbox denied (ENETUNREACH) | net |  | 1.2.3.4:80 |  |"), "{en}");
+    assert!(en.contains("| started by src/a.mts:3 |"), "{en}");
+    assert!(!en.contains("## Reported"), "nothing reported, no section: {en}");
+    assert!(!en.contains("could follow their stack"), "{en}");
+    let mut cut = summary();
+    cut.cut_stacks = 1;
+    assert!(report::markdown(&[], &cut, &[], None, None, "/r", Lang::En).contains("could follow their stack only part of the way"));
+    let ja = report::comment_markdown("x", "/r", &s, &[f(None, Some("EROFS"))], &[], None, Lang::Ja);
+    assert!(ja.contains("| サンドボックスが拒否した試み(EROFS) | net | `1.2.3.4:80` |  |"), "{ja}");
+    let en = report::comment_markdown("x", "/r", &s, &[f(None, Some("EROFS"))], &[], None, Lang::En);
+    assert!(en.contains("| An attempt the sandbox denied (EROFS) | net | `1.2.3.4:80` |  |"), "{en}");
+    // the rows of the tool and of the test code
+    let c = |basis: &str| Capture { source: "js", basis: basis.into(), kind: "fs.write".into(), ops: strings(&["writeFile"]), count: 1, ..Default::default() };
+    let both = report::comment_markdown("x", "/r", &s, &[], &[c("annotation src/a.mts:1"), c("allow.tests"), c("allow.tests")], None, Lang::En);
+    assert!(both.contains("| Observed external operations | 3 (the tool: 1 rows, the test code: 2 rows) |"), "{both}");
+    assert!(!both.contains("Stacks"), "{both}");
+}
+
+/// Where code that never ran starts: past comments (line and block) and braces; a function's parameter list keeps its
+/// parenthesis; a long line is cut at 100 characters; a range with only comments in it is not a branch; block comments
+/// over several lines are not lines to run
+#[test]
+fn coverage_finds_the_first_code_past_comments() {
+    let dir = TempDir::new("pawtrail-cov-");
+    let src = dir.path("a.mts");
+    let long = format!("    return '{}';", "x".repeat(120));
+    let text = [
+        "export function f(x: number) {",     // 1
+        "  if (x > 0) {",                     // 2
+        "    // the first line is a comment", // 3
+        "    /* and a block */ return 1;",    // 4
+        "  }",                                // 5
+        "  /*",                               // 6
+        "   a block comment",                 // 7
+        "  */",                               // 8
+        "  if (x < 0) {",                     // 9
+        long.as_str(),                        // 10
+        "  }",                                // 11
+        "  return 0; // after",               // 12
+        "}",                                  // 13
+        "export const g = (y: number) => y;", // 14
+        "",
+    ]
+    .join("\n");
+    std::fs::write(&src, &text).unwrap();
+    let at = |s: &str| text.find(s).unwrap();
+    let range = |a: usize, b: usize, count: i64| json!({ "startOffset": a, "endOffset": b, "count": count });
+    let f_end = at("}\nexport const g") + 1;
+    let if1 = at("{\n    // the first");
+    let if2 = at("{\n    return 'x");
+    let comment_only = at(" // after");
+    let functions = json!([
+        { "ranges": [range(0, text.len(), 1)] },
+        { "functionName": "f", "ranges": [
+            range(0, f_end, 1),
+            range(if1, at("  }\n  /*") + 3, 0),
+            range(if2, at("  }\n  return 0") + 3, 0),
+            range(comment_only, comment_only + " // after".len(), 0),
+        ]},
+        { "functionName": "g", "ranges": [range(at("(y: number) => y"), at("(y: number) => y") + "(y: number) => y".len(), 0)] },
+    ]);
+    std::fs::create_dir(dir.path("cov")).unwrap();
+    std::fs::write(dir.path("cov/1.json"), json!({ "result": [{ "url": file_url(&src), "functions": functions }] }).to_string()).unwrap();
+    let c = &collect_coverage(&dir.path("cov"), &[src])[0];
+    let missed: Vec<(usize, usize, &str, String)> = c.missed.iter().map(|m| (m.line, m.col, m.kind, m.code.clone())).collect();
+    let cut = format!("{}…", &long.trim()[..99]);
+    assert_eq!(missed, [(4, 23, "branch", "return 1;".to_string()), (10, 5, "branch", cut), (14, 18, "function", "(y: number) => y;".to_string()),]);
+    // a branch for each of the two ifs; the range with only a comment is none
+    assert_eq!((c.branches.total, c.branches.covered), (2, 0));
+    // lines that run: not the comments nor the braces
+    assert_eq!(c.executable, [1, 2, 4, 9, 10, 12, 14]);
+    // (line 14 ran: "export const g =" runs when the module loads, only the function did not)
+    assert_eq!(c.uncovered, [4, 10]);
+}

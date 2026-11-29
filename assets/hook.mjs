@@ -58,8 +58,14 @@ function stackNow() {
     .join('\n');
 }
 
+/**
+ * How many wrapped calls are running: a record made inside one is Node calling its own public functions
+ * (appendFileSync calls writeFileSync, rmSync rmdirSync, exec execFile), the same operation recorded already
+ */
+let inside = 0;
+
 function record(kind, op, target, extra) {
-  if (busy) return;
+  if (busy || inside > 0) return;
   busy = true;
   try {
     const c = ctx.getStore();
@@ -191,7 +197,12 @@ function wrap(obj, name, fn) {
   if (typeof orig !== 'function') return;
   const wrapped = function (...args) {
     fn(args, this);
-    return orig.apply(this, args);
+    inside++;
+    try {
+      return orig.apply(this, args);
+    } finally {
+      inside--;
+    }
   };
   Object.defineProperties(wrapped, Object.getOwnPropertyDescriptors(orig));
   obj[name] = wrapped;
@@ -318,9 +329,11 @@ for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execF
     if (test && opts?.env && opts.env.PAWTRAIL_LOG_DIR) a[oi] = { ...opts, env: { ...opts.env, PAWTRAIL_TEST: test } };
     const prev = process.env.PAWTRAIL_TEST;
     if (test) process.env.PAWTRAIL_TEST = test;
+    inside++;
     try {
       return orig.apply(this, a);
     } finally {
+      inside--;
       if (prev === undefined) delete process.env.PAWTRAIL_TEST;
       else process.env.PAWTRAIL_TEST = prev;
     }

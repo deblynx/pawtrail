@@ -1,5 +1,5 @@
 {
-  "$comment": "pawtrail audits itself: its tests (built beforehand: cargo test --release --no-run) run in its sandbox, and the operations of its Rust code are told apart by their stacks. The tests that run the sandbox themselves skip there (strace cannot run under strace); the bwrap they start to check for it creates its mount points and, without root, maps the user namespace (/proc/<pid>/uid_map ...).",
+  "$comment": "pawtrail audits itself: its tests (built beforehand: cargo test --release --no-run) run in its sandbox, and the operations of its Rust code are told apart by their stacks. The tests that run the sandbox themselves skip there (strace cannot run under strace); the bwrap they start to check for it creates its mount points and, without root, maps the user namespace (/proc/<pid>/uid_map ...). The property tests run with few cases here (PAWTRAIL_PROPTEST_CASES): the audit is about the operations; the test step runs them in full.",
   "sources": [
     "src",
     "assets"
@@ -17,6 +17,9 @@
     "--bins",
     "--tests"
   ],
+  "env": {
+    "PAWTRAIL_PROPTEST_CASES": "32"
+  },
   "writable": [
     "{root}/target"
   ],
@@ -36,7 +39,8 @@
       "exec": [
         "{root}/target/release/deps/*",
         "true",
-        "sh"
+        "sh",
+        "{node}"
       ],
       "fs.write": [
         "{root}/target/release/.cargo-lock",
@@ -48,7 +52,12 @@
         "/proc/*/uid_map",
         "/proc/*/gid_map",
         "/proc/*/setgroups",
-        "{tmp}/pawtrail-hooktest-*/**"
+        "{tmp}/pawtrail-hooktest-*/**",
+        "{tmp}/hooktest-*/**",
+        "{tmp}/pawtrail-hookmask-*/**"
+      ],
+      "net": [
+        "127.0.0.1:*"
       ]
     }
   },

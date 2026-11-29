@@ -87,10 +87,10 @@ process.stdout.write(JSON.stringify({
 
 #[test]
 fn util_behaves_like_node() {
-    let paths: Vec<(String, String)> = sample((path(), path()), 3000);
-    let numbers: Vec<f64> = sample(number(), 2000);
-    let urls: Vec<String> = sample(url_path(), 2000);
-    let strings: Vec<(String, String)> = sample((js_string(), js_string()), 2000);
+    let paths: Vec<(String, String)> = sample((path(), path()), cases(3000) as usize);
+    let numbers: Vec<f64> = sample(number(), cases(2000) as usize);
+    let urls: Vec<String> = sample(url_path(), cases(2000) as usize);
+    let strings: Vec<(String, String)> = sample((js_string(), js_string()), cases(2000) as usize);
     let input = json!({ "paths": paths, "numbers": numbers, "urls": urls, "strings": strings });
     let Some(want) = node(NODE_PATHS, &input) else {
         eprintln!("skipped: needs node");
@@ -591,4 +591,57 @@ proptest! {
         prop_assert_eq!(s.len(), sinks);
         prop_assert_eq!(issues.len(), missing, "{:?}", issues);
     }
+}
+
+// --- the JS hook masks secrets exactly as pawtrail does ---
+
+/// Words of command lines and argument lists, secret and not, in the forms both masks know
+fn mixed_word() -> impl Strategy<Value = String> {
+    prop_oneof![
+        harmless_word(),
+        prop::sample::select(vec!["--password", "--token", "-api-key", "--db-secret", "--auth", "--key", "--keep", "--passwords"]).prop_map(String::from),
+        secret_value(),
+        secret_value().prop_map(|v| format!("--password={v}")),
+        secret_value().prop_map(|v| format!("TOKEN={v}")),
+        secret_value().prop_map(|v| format!("Bearer {v}")),
+        secret_value().prop_map(|v| format!("https://u:{v}@example.com/x")),
+        secret_value().prop_map(|v| format!("'{v} x'")),
+        secret_value().prop_map(|v| format!("ghp_{v}{v}")),
+        Just("-----BEGIN RSA PRIVATE KEY-----\nAAA\n-----END RSA PRIVATE KEY-----".to_string()),
+    ]
+}
+
+#[test]
+fn the_hook_masks_like_pawtrail() {
+    let argvs: Vec<Vec<String>> = sample(prop::collection::vec(mixed_word(), 0..6), cases(800) as usize);
+    // a whole command line as one argument too
+    let lines: Vec<Vec<String>> = sample(prop::collection::vec(mixed_word(), 1..6), cases(800) as usize).into_iter().map(|w| vec![w.join(" ")]).collect();
+    let cases: Vec<Vec<String>> = argvs.into_iter().chain(lines).collect();
+    let dir = common::TempDir::new("pawtrail-hookmask-");
+    let script = "const cases = JSON.parse(require('fs').readFileSync(0, 'utf8'));\nfor (const c of cases) require('child_process').spawnSync('true', c);";
+    let hook = format!("--import={}/assets/hook.mjs", common::root());
+    let Ok(mut child) =
+        Command::new("node").args([hook.as_str(), "-e", script]).env("PAWTRAIL_LOG_DIR", &dir.0).env("NODE_OPTIONS", "").stdin(Stdio::piped()).spawn()
+    else {
+        eprintln!("skipped: needs node");
+        return;
+    };
+    child.stdin.take().unwrap().write_all(serde_json::to_string(&cases).unwrap().as_bytes()).unwrap();
+    assert!(child.wait().unwrap().success());
+    let logs: String = std::fs::read_dir(&dir.0).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+    let recorded: Vec<Vec<String>> = logs
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|r| r["kind"] == "exec" && r["op"] == "spawnSync")
+        .map(|r| r["args"].as_array().map(|a| a.iter().map(|s| s.as_str().unwrap().to_string()).collect()).unwrap_or_default())
+        .collect();
+    assert_eq!(recorded.len(), cases.len(), "one record per call");
+    let mut differ = vec![];
+    for (case, hook) in cases.iter().zip(&recorded) {
+        let rust = util::redact_argv(case);
+        if *hook != rust {
+            differ.push(format!("{case:?}\n  hook: {hook:?}\n  rust: {rust:?}"));
+        }
+    }
+    assert!(differ.is_empty(), "{} differences, e.g.:\n{}", differ.len(), differ[..differ.len().min(8)].join("\n"));
 }
