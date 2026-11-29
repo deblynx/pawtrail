@@ -374,9 +374,11 @@ pub fn redact_value(v: &serde_json::Value) -> serde_json::Value {
         Value::Object(o) => Value::Object(
             o.iter()
                 .map(|(k, x)| {
+                    // (a value the hook masked already is kept as it is, under a secret's name only: elsewhere every
+                    // string is masked like any other)
                     let x = match x {
                         Value::Null => Value::Null,
-                        Value::String(s) if masked(s) => x.clone(),
+                        Value::String(s) if key.is_match(k) && masked(s) => x.clone(),
                         Value::String(s) if key.is_match(k) => Value::String(format!("<{} characters>", s.encode_utf16().count())),
                         _ if key.is_match(k) => Value::String(format!("<{k}>")),
                         _ => redact_value(x),

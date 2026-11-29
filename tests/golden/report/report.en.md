@@ -1,8 +1,8 @@
 # pawtrail results
 
-**Failures: 8**
+**Failures: 9**
 
-- Records: 8 from the JS hook, 4 from strace (2 processes, 1 of them with the JS hook)
+- Records: 9 from the JS hook, 4 from strace (2 processes, 1 of them with the JS hook)
 - Sinks: 1; annotations a run can confirm: 3, reached by the tests: 2
 - Line coverage (all processes): 75.0% (30 / 40 lines)
 - Functions: 62.5% (5 / 8), branches: 60.0% (6 / 10)
@@ -12,6 +12,7 @@
 | Verdict | Kind | Operation | Target | Origin | Package | Process | Test | Count |
 |---|---|---|---|---|---|---|---|---|
 | From a place with no annotation | fs.write | writeFile | {tmp}/out/a | src/b.mts:5 |  |  |  | 1 |
+| From a place with no annotation | net | connect |  | src/b.mts:6 |  |  |  | 1 |
 | Target outside the annotation's patterns | fs.write | writeFile | {tmp}/elsewhere | src/a.mts:10 |  |  | t1 | 1 |
 | Test code outside allow.tests | fs.write | writeFile | {home}/x | test/a.test.mts:3 |  |  |  | 1 |
 | A dependency outside its policy | net | connect | 1.2.3.4:443 | src/c.mts:1 | evil |  |  | 1 |
@@ -33,6 +34,8 @@ The coverage of every process the tests ran (child processes and workers include
 | File | Lines | Functions | Branches | Sinks | Lines not reached | Excluded lines |
 |---|---|---|---|---|---|---|
 | src/a.mts | 75.0% | 62.5% | 60.0% | 0 / 1 | 2-4, 9, 20-23, 30-31 | 4 |
+| src/whole.mts | 100.0% | 62.5% | 60.0% |  |  |  |
+| src/lines.mts | 97.5% | 62.5% | 60.0% |  | 7 |  |
 
 ### Code that never ran (5: high 2, check 2, low 1)
 
@@ -56,9 +59,9 @@ Functions that no process ever called, and branches never taken (if/else, ?:, th
 
 ## Every capture
 
-11 external operations were recorded, the allowed ones included. "Reason" is the annotation or the setting that allowed the operation; "strace" is how many of the JS calls strace also saw the syscall of.
+12 external operations were recorded, the allowed ones included. "Reason" is the annotation or the setting that allowed the operation; "strace" is how many of the JS calls strace also saw the syscall of.
 
-### The tool (10 rows)
+### The tool (11 rows)
 
 | Verdict | Reason | Record | Kind | Operation | Target (examples) | Origin | Package | Process | Test (examples) | Count | strace |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -67,6 +70,7 @@ Functions that no process ever called, and branches never taken (if/else, ?:, th
 | **failure**: Seen only by strace (the JS hook was bypassed) |  | strace | fs.write | openat | {tmp}/hidden |  |  | node t.mts |  | 1 |  |
 | **failure**: An attempt the sandbox denied |  | strace | fs.write | openat | {home}/.x |  |  | node t.mts |  | 1 |  |
 | **failure**: From a place with no annotation |  | JS | fs.write | writeFile | {tmp}/out/a | src/b.mts:5 |  |  |  | 1 | 0 |
+| **failure**: From a place with no annotation |  | JS | net | connect |  | src/b.mts:6 |  |  |  | 1 | 0 |
 | **failure**: A dependency outside its policy |  | JS | net | connect | 1.2.3.4:443 | src/c.mts:1 | evil |  |  | 1 | 0 |
 | **failure**: Test code outside allow.tests |  | JS | fs.write | writeFile | {home}/x | test/a.test.mts:3 |  |  |  | 1 | 0 |
 | **failure**: Target outside the annotation's patterns | annotation src/a.mts:9 | JS | fs.write | writeFile | {tmp}/elsewhere | src/a.mts:10 |  |  | t1 | 1 | 0 |

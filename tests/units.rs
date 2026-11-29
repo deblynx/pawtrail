@@ -244,11 +244,13 @@ fn secrets_in_call_arguments_are_masked() {
     assert_eq!(
         pawtrail::util::redact_value(&serde_json::json!([{
             "password": "hunter2", "apiToken": "日本", "Input": "stdin", "key": { "a": 1 }, "cert": 3, "auth": null,
-            "secret": "<7 characters>", "cwd": "/x", "nested": { "db_password": "pw", "mode": 420 }
+            "secret": "<7 characters>", "cwd": "/x", "nested": { "db_password": "pw", "mode": 420 },
+            "token": "<hunter2", "passwd": "hunter2>", "cmd": "<--password=abc>"
         }])),
         serde_json::json!([{
             "password": "<7 characters>", "apiToken": "<2 characters>", "Input": "<5 characters>", "key": "<key>", "cert": "<cert>",
-            "auth": null, "secret": "<7 characters>", "cwd": "/x", "nested": { "db_password": "<2 characters>", "mode": 420 }
+            "auth": null, "secret": "<7 characters>", "cwd": "/x", "nested": { "db_password": "<2 characters>", "mode": 420 },
+            "token": "<8 characters>", "passwd": "<8 characters>", "cmd": "<--password=<secret>"
         }])
     );
     // A long command: masked before strace's arguments are cut to 300 characters; a string that was cut is left out
@@ -276,6 +278,13 @@ fn annotation_text() {
     assert!(err(" fs.write {tmp}/**").contains("reason is missing"));
     assert!(err(" disk {tmp} -- x").contains("unknown kind"));
     assert!(err(" net -- x").contains("needs target patterns"));
+    // The first " -- " ends the patterns: a pattern written as "--" is that separator (found by the property test
+    // annotations_parse_back, whose generator made one); later ones stay in the reason
+    assert!(err(" fs.write -- -- a)").contains("needs target patterns"));
+    let p = parse_annotation_text(" fs.write a, -- -- b").unwrap();
+    assert_eq!((p.patterns, p.reason.as_str()), (vec!["a".to_string()], "-- b"));
+    let p = parse_annotation_text(" net * -- why -- and how").unwrap();
+    assert_eq!(p.reason, "why -- and how");
 }
 
 #[test]
@@ -474,6 +483,28 @@ fn coverage_where_the_code_of_a_missed_block_starts() {
     assert_eq!(ignored, [(8, vec![9, 10])]);
     let problems: Vec<(usize, &str)> = c.problems.iter().map(|p| (p.line, p.message.as_str())).collect();
     assert_eq!(problems, [(12, "coverage: ignore stop without start")]);
+}
+
+/// A range with no code is no block, even with code right after it; a line comment on the last line but one, before a
+/// last line of one character and no final line break, is skipped to that character
+#[test]
+fn coverage_ranges_at_their_edges() {
+    let dir = TempDir::new("pawtrail-cov-");
+    let src = dir.path("a.mts");
+    let text = "x();\nif (a) {}y();\nif (b) { // c\nk";
+    std::fs::write(&src, text).unwrap();
+    let at = |s: &str| text.find(s).unwrap();
+    let functions = vec![json!({ "functionName": "", "ranges": [
+            { "startOffset": 0, "endOffset": text.len(), "count": 1 },
+            { "startOffset": at("{}"), "endOffset": at("{}") + 2, "count": 0 },
+            { "startOffset": at("{ //"), "endOffset": text.len(), "count": 0 },
+        ] })];
+    std::fs::create_dir(dir.path("cov")).unwrap();
+    std::fs::write(dir.path("cov/1.json"), json!({ "result": [{ "url": file_url(&src), "functions": functions }] }).to_string()).unwrap();
+    let c = &collect_coverage(&dir.path("cov"), &[src])[0];
+    let missed: Vec<(usize, usize, &str, &str)> = c.missed.iter().map(|m| (m.line, m.col, m.kind, m.code.as_str())).collect();
+    assert_eq!(missed, [(4, 1, "branch", "k")]);
+    assert_eq!(c.branches.total, 1, "the empty range is no branch");
 }
 
 #[test]
@@ -806,6 +837,7 @@ fn reports_list_what_never_ran_and_the_exclusions_in_both_languages() {
     }
 
     let comment = report::comment_markdown("x", "/r", &s, &[], &[], Some(&coverage), Lang::En);
+    assert!(comment.contains("| Stacks | "), "the cut stacks in the comment too: {comment}");
     for want in [
         "| Exclusions | 2 (high 0, check 1, low 1) |",
         "| `src/a.mts` | 70.0% | 66.7% | 75.0% | 4:1 high, 6:3 low |",
@@ -1376,6 +1408,7 @@ function t(x) {
   if (x) { throw new Error(g()); }
   if (x) { if (x) throw new Error('a'); h(); }
   if (x) { throw new TypeError(String(x)); }
+  if (x) { throw new Problem('x'); }
 }
 ";
     let (missed, ignored) = run(
@@ -1390,15 +1423,17 @@ function t(x) {
             ("branch", "{ throw new Error(g()); }"),
             ("branch", "{ if (x) throw new Error('a'); h(); }"),
             ("branch", "{ throw new TypeError(String(x)); }"),
+            ("branch", "{ throw new Problem('x'); }"),
         ],
         &[vec![6], vec![7], vec![8]],
         0,
     );
-    assert_eq!(missed, ["low empty", "low empty", "low empty", "low empty", "low value", "review state", "low throw", "review call", "low throw"]);
+    assert_eq!(missed, ["low empty", "low empty", "low empty", "low empty", "low value", "review state", "low throw", "review call", "low throw", "low throw"]);
     assert_eq!(ignored, ["review state", "low throw", "review call"]);
     assert_eq!(
-        run("function z() { k(); }\n", &[("function", "function z() { k(); }")], &[vec![1, 2, 3]], 50),
-        (vec!["review call".into()], vec!["review call".into()])
+        // (an exclusion past the last line too: `ignore next 3` at the end of a file)
+        run("function z() { k(); }\n", &[("function", "function z() { k(); }")], &[vec![1, 2, 3], vec![5]], 50),
+        (vec!["review call".into()], vec!["review call".into(), "low empty".into()])
     );
 }
 
@@ -1409,4 +1444,30 @@ fn jsx_in_javascript_files() {
         let (sinks, _, issues) = lint_file(&format!("/r/src/a.{ext}"), "import fs from 'fs';\nconst x = <div>{fs.rmSync('a')}</div>;\n");
         assert_eq!(sinks.iter().map(|s| s.api.as_str()).collect::<Vec<_>>(), ["fs.rmSync"], "{ext}: {issues:?}");
     }
+}
+
+/// The comment lists 40 failures, and says how many more there are past them; a comment longer than GitHub takes
+/// (60,000 characters, with room for what CI adds) is cut, saying so, and one exactly that long is not
+#[test]
+fn comments_are_cut_at_their_limits() {
+    let fail = |target: String| Finding { rule: "unannotated", fail: true, kind: Some("net".into()), targets: vec![target], count: 1, ..Default::default() };
+    let many = |n: usize| -> Vec<Finding> { (0..n).map(|i| fail(format!("10.0.0.{i}:80"))).collect() };
+    let comment = |f: &[Finding]| report::comment_markdown("x", "/r", &summary(), f, &[], None, Lang::En);
+    assert!(!comment(&many(40)).contains("more (see report.html)"));
+    assert!(comment(&many(41)).contains("1 more (see report.html)"));
+    // one failure whose target makes the comment exactly 60,000 characters long
+    let len = |n: usize| comment(&[fail("x".repeat(n))]).encode_utf16().count();
+    let n = 60_000 - (len(1) - 1);
+    assert_eq!(len(n), 60_000, "the target appears once");
+    assert!(!comment(&[fail("x".repeat(n))]).contains("cut: too long"));
+    assert!(comment(&[fail("x".repeat(n + 1))]).contains("cut: too long"));
+}
+
+/// A Rust annotation on its own line covers the largest item that starts on the next line, also a second item there
+#[test]
+fn rust_annotations_cover_the_largest_item_on_the_line() {
+    let src = "// pawtrail: fs.write {tmp}/** -- r\nfn a() {} fn b() {\n    std::fs::write(\"x\", \"y\").unwrap();\n}\n";
+    let l = pawtrail::lint_rs::lint_file("/r/src/a.rs", src);
+    assert_eq!(l.annotations.iter().map(|a| (a.start, a.end)).collect::<Vec<_>>(), [(2, 4)]);
+    assert!(l.issues.is_empty(), "{:?}", l.issues.iter().map(|i| &i.message).collect::<Vec<_>>());
 }

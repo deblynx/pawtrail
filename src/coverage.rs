@@ -125,7 +125,8 @@ fn first_code(t: &Text, start: usize, end: usize) -> Option<usize> {
         if is_punct(c) {
             i += 1;
         } else if t.u[i] == slash && t.u.get(i + 1) == Some(&slash) {
-            i = t.index_of(&[b'\n' as u16], i).map_or(end, |nl| nl + 1);
+            // (to the line break: it is skipped as space)
+            i = t.index_of(&[b'\n' as u16], i).map_or(end, |nl| nl);
         } else if t.u[i] == slash && t.u.get(i + 1) == Some(&(b'*' as u16)) {
             i = t.index_of(&[b'*' as u16, slash], i + 2).map_or(end, |e| e + 2);
         } else {

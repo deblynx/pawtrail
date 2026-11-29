@@ -64,8 +64,9 @@ impl Classifier<'_> {
 
     fn visit(&mut self, i: usize) {
         let n = &self.tree.nodes[i];
-        // Sinks are known from the lint by line; the escape hatches are sinks too (kind dynamic)
-        if self.sink_lines.contains(&self.tree.line_of(n.start)) && matches!(n.tag, Tag::Call | Tag::New { .. } | Tag::Member | Tag::Ident) {
+        // Sinks are known from the lint by line; the escape hatches are sinks too (kind dynamic). (A member, `fs.write`,
+        // holds an identifier, its property name)
+        if self.sink_lines.contains(&self.tree.line_of(n.start)) && matches!(n.tag, Tag::Call | Tag::New { .. } | Tag::Ident) {
             self.raise(risk("high", "external-op"));
         }
         if n.tag == Tag::Throw {

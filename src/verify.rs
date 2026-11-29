@@ -351,6 +351,11 @@ fn split_port(s: &str) -> (String, String) {
     }
 }
 
+/// Whether `covered` of `total` is below `min` percent (nothing to cover is not below)
+fn below(covered: usize, total: usize, min: f64) -> bool {
+    total > 0 && (covered as f64 / total as f64) * 100.0 < min
+}
+
 /// The prefix a mkdtemp call was given, if `target` ends like the directory it makes: six letters or digits after it
 fn mkdtemp_prefix(target: &str) -> Option<String> {
     let chars: Vec<char> = target.chars().collect();
@@ -1084,7 +1089,7 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
         let b = Counts { total: cov.iter().map(|c| c.branches.total).sum(), covered: cov.iter().map(|c| c.branches.covered).sum() };
         for (name, got, want) in [("functions", &f, config.coverage.functions), ("branches", &b, config.coverage.branches)] {
             if let Some(want) = want {
-                if got.total > 0 && (got.covered as f64 / got.total as f64) * 100.0 < want {
+                if below(got.covered, got.total, want) {
                     let detail = format!("{name} {}% < {}%", pct(got.covered, got.total), fmt_num(want));
                     st.report(Finding { rule: "coverage-below", fail: true, detail: Some(detail), ..Default::default() });
                 }
@@ -1097,7 +1102,7 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
             }
         }
         if let Some(min) = config.coverage.lines {
-            if total > 0 && (hit as f64 / total as f64) * 100.0 < min {
+            if below(hit, total, min) {
                 let detail = format!("lines {}% < {}%", pct(hit, total), fmt_num(min));
                 st.report(Finding { rule: "coverage-below", fail: true, detail: Some(detail), ..Default::default() });
             }
@@ -1125,7 +1130,6 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
         let site = format!("{}:{}", relative(root, &a.file), a.line);
         let f = Finding {
             rule: if run == Some(true) { "executed-unrecorded" } else { "uncovered" },
-            fail: false,
             kind: Some(a.kind.clone()),
             site: Some(site),
             detail: Some(a.patterns.join(", ")),

@@ -277,6 +277,8 @@ fn reports_in_full() {
         rec(json!({ "op": "writeFile", "target": "/dev/null", "stack": stack(&["w (/r/src/a.mts:40:3)"]) })),
     ];
     hook.push(rec(json!({ "kind": "exec", "op": "spawn", "target": "/usr/bin/git", "args": ["status"], "stack": stack(&["s (/r/src/a.mts:30:3)"]) })));
+    // an operation without a target
+    hook.push(rec(json!({ "kind": "net", "op": "connect", "stack": stack(&["c (/r/src/b.mts:6:1)"]) })));
     let log = [
         r#"1  execve("/usr/bin/node", ["node", "t.mts"], 0x0 /* 3 vars */) = 0"#,
         r#"1  openat(AT_FDCWD</r>, "/tmp-x/hidden", O_WRONLY|O_CREAT, 0666) = 3</tmp-x/hidden>"#,
@@ -320,6 +322,11 @@ fn reports_in_full() {
             missed(3, "branch", None, Some(("high", "external-op"))),
         ],
     }];
+    // a file the tests covered whole, and one with lines (but no function or branch) not reached
+    let mut coverage = coverage;
+    let whole = FileCoverage { file: "/r/src/whole.mts".into(), uncovered: vec![], covered: 40, ignored: vec![], missed: vec![], ..coverage[0].clone() };
+    let lines = FileCoverage { file: "/r/src/lines.mts".into(), uncovered: vec![7], covered: 39, ignored: vec![], missed: vec![], ..coverage[0].clone() };
+    coverage.extend([whole, lines]);
     let mut summary = v.summary.clone();
     summary.lines = Some(pawtrail::verify::Counts { total: 40, covered: 30 });
     summary.functions = Some(pawtrail::verify::Counts { total: 8, covered: 5 });
@@ -340,9 +347,22 @@ fn exec_targets_are_kept_as_given() {
     std::fs::create_dir(dir.path("real")).unwrap();
     std::os::unix::fs::symlink(dir.path("real"), dir.path("link")).unwrap();
     let prog = dir.path("link/prog");
-    let v = check(&config(), vec![rec(json!({ "kind": "exec", "op": "spawn", "target": prog, "stack": stack(&["s (/r/src/a.mts:30:3)"]) }))], None);
-    let row = v.captures.iter().find(|c| c.kind == "exec").unwrap();
-    assert_eq!(row.calls[0].target, prog.replace("/tmp", "{hosttmp}"));
+    // (the temporary directory as {hosttmp}, or under no variable: whatever TMPDIR the machine has)
+    let base = pawtrail::util::dirname(&dir.0);
+    let target = |hosttmp: &str| {
+        let mut vars = vars();
+        for (k, v) in vars.list.iter_mut() {
+            if k == "hosttmp" {
+                *v = hosttmp.into();
+            }
+        }
+        vars.map.insert("hosttmp".into(), hosttmp.into());
+        let hook = vec![rec(json!({ "kind": "exec", "op": "spawn", "target": prog, "stack": stack(&["s (/r/src/a.mts:30:3)"]) }))];
+        let v = check_with(&config(), &vars, hook, None);
+        v.captures.iter().find(|c| c.kind == "exec").unwrap().calls[0].target.clone()
+    };
+    assert_eq!(target("/no-such-hosttmp"), prog);
+    assert_eq!(target(&base), format!("{{hosttmp}}{}", &prog[base.len()..]));
 }
 
 /// Called back from a dependency, the site is the tool's annotated frame, not a test's frame, even an annotated one
@@ -442,6 +462,241 @@ fn strace_syscalls_are_matched_to_the_calls_behind_them() {
     rows.sort();
     assert_eq!(rows, [("connect", 1, 1), ("mkdir", 1, 1), ("mkdtemp", 1, 1), ("rm", 1, 1), ("writeFile", 1, 1)]);
     assert_eq!(v.summary.strace_events, 7, "the ENOENT is not counted");
+}
+
+/// A syscall goes to the earliest call it can be: the directory a cp -r made is the cp's, not a later mkdir's of it
+/// (whose own syscall failed with EEXIST, no operation)
+#[test]
+fn strace_a_syscall_goes_to_the_earliest_call() {
+    let w = |op: &str, target: &str| rec(json!({ "op": op, "target": target, "stack": stack(&["w (/r/src/a.mts:10:3)"]) }));
+    let hook = vec![w("cp", "/tmp-x/out/d"), w("mkdir", "/tmp-x/out/d/x")];
+    let log = [
+        r#"1  execve("/usr/bin/node", ["node", "t.mts"], 0x0 /* 3 vars */) = 0"#,
+        r#"1  mkdir("/tmp-x/out/d/x", 0777) = 0"#,
+        r#"1  mkdir("/tmp-x/out/d/x", 0777) = -1 EEXIST (File exists)"#,
+    ]
+    .join("\n");
+    let v = check(&config(), hook, Some(&log));
+    let mut rows: Vec<(&str, usize)> = v.captures.iter().map(|c| (c.ops[0].as_str(), c.confirmed)).collect();
+    rows.sort();
+    assert_eq!(rows, [("cp", 1), ("mkdir", 0)]);
+}
+
+/// The audit's own files (its logs) are not operations of the tool, whoever writes them; a process without the hook is
+/// put to the call that started it in every row: a write the sandbox denied, a write the policy ignores
+#[test]
+fn own_files_and_the_origin_of_unhooked_processes() {
+    let hook = vec![
+        rec(json!({ "op": "appendFile", "target": "/tmp-x/out/.pawtrail/hook/1.jsonl", "stack": stack(&["w (/r/src/b.mts:5:1)"]) })),
+        rec(json!({ "kind": "exec", "op": "spawn", "target": "/usr/bin/git", "args": ["status"], "stack": stack(&["s (/r/src/a.mts:30:3)"]) })),
+    ];
+    let log = [
+        r#"1  execve("/usr/bin/node", ["node", "t.mts"], 0x0 /* 3 vars */) = 0"#,
+        r#"1  openat(AT_FDCWD</r>, "/tmp-x/out/.pawtrail/hook/1.jsonl", O_WRONLY|O_CREAT|O_APPEND, 0666) = 3</tmp-x/out/.pawtrail/hook/1.jsonl>"#,
+        r#"1  vfork() = 2"#,
+        r#"2  execve("/usr/bin/git", ["git", "status"], 0x0 /* 3 vars */) = 0"#,
+        r#"2  openat(AT_FDCWD</r>, "/home/u/.gitconfig.lock", O_WRONLY|O_CREAT, 0666) = -1 EROFS (Read-only file system)"#,
+        r#"2  openat(AT_FDCWD</r>, "/dev/null", O_WRONLY) = 3</dev/null>"#,
+    ]
+    .join("\n");
+    let (config, lint, vars) = (config(), lint(), vars());
+    let mut all = vec![rec(json!({ "kind": "start" }))];
+    all.extend(hook);
+    let v = verify(&VerifyInput {
+        config: &config,
+        lint: &lint,
+        hook: all,
+        strace: Some(parse_strace(&log, ROOT)),
+        vars: &vars,
+        own_paths: vec!["/tmp-x/out/.pawtrail".into()],
+        exit_code: None,
+        coverage: None,
+        missing: vec![],
+        symbolize: None,
+    })
+    .unwrap();
+    let rows: Vec<(String, Option<&str>)> = v.captures.iter().map(|c| (format!("{} {}", c.rule.unwrap_or("ok"), c.basis), c.origin.as_deref())).collect();
+    assert_eq!(
+        rows,
+        [
+            ("sandbox-denied ".to_string(), Some("src/a.mts:30")),
+            ("ok annotation src/a.mts:29".to_string(), None),
+            ("ok ignore".to_string(), Some("src/a.mts:30"))
+        ]
+    );
+    let denied = v.findings.iter().find(|f| f.rule == "sandbox-denied").unwrap();
+    assert_eq!(denied.origin.as_deref(), Some("src/a.mts:30"));
+    // allowed for processes without the hook: still put to the call that started them
+    let mut c = config.clone();
+    c.allow.unhooked = allow("fs.write", &["{home}/**"]);
+    let all = vec![
+        rec(json!({ "kind": "start" })),
+        rec(json!({ "kind": "exec", "op": "spawn", "target": "/usr/bin/git", "args": ["status"], "stack": stack(&["s (/r/src/a.mts:30:3)"]) })),
+    ];
+    let log = log.replace("= -1 EROFS (Read-only file system)", "= 3</home/u/.gitconfig.lock>");
+    let v = verify(&VerifyInput {
+        config: &c,
+        lint: &lint,
+        hook: all,
+        strace: Some(parse_strace(&log, ROOT)),
+        vars: &vars,
+        own_paths: vec![],
+        exit_code: None,
+        coverage: None,
+        missing: vec![],
+        symbolize: None,
+    })
+    .unwrap();
+    let row = v.captures.iter().find(|c| c.basis == "allow.unhooked").unwrap();
+    assert_eq!(row.origin.as_deref(), Some("src/a.mts:30"));
+}
+
+/// verify with a test run's exit code and coverage
+fn check_run(
+    config: &Config,
+    hook: Vec<HookRecord>,
+    log: Option<&str>,
+    exit_code: Option<i64>,
+    coverage: Option<&[pawtrail::coverage::FileCoverage]>,
+) -> Verified {
+    check_run_lint(&lint(), config, hook, log, exit_code, coverage)
+}
+
+fn check_run_lint(
+    lint: &LintResult,
+    config: &Config,
+    hook: Vec<HookRecord>,
+    log: Option<&str>,
+    exit_code: Option<i64>,
+    coverage: Option<&[pawtrail::coverage::FileCoverage]>,
+) -> Verified {
+    let vars = vars();
+    let mut all = vec![rec(json!({ "kind": "start" }))];
+    all.extend(hook);
+    verify(&VerifyInput {
+        config,
+        lint,
+        hook: all,
+        strace: log.map(|l| parse_strace(l, ROOT)),
+        vars: &vars,
+        own_paths: vec![],
+        exit_code,
+        coverage,
+        missing: vec![],
+        symbolize: None,
+    })
+    .unwrap()
+}
+
+/// Tests that failed are a finding with their exit code; what strace alone saw in a process with the hook is allowed by
+/// allow.runtime and said so (strace only)
+#[test]
+fn failed_tests_and_the_runtime_seen_by_strace_only() {
+    let v = check_run(&config(), vec![], None, Some(3), None);
+    let f: Vec<(&str, bool, Option<&str>)> = v.findings.iter().filter(|f| f.fail).map(|f| (f.rule, f.fail, f.detail.as_deref())).collect();
+    assert_eq!(f, [("tests-failed", true, Some("exit code 3"))]);
+    assert!(check_run(&config(), vec![], None, Some(0), None).findings.iter().all(|f| !f.fail));
+    let log = [
+        r#"1  execve("/usr/bin/node", ["node", "t.mts"], 0x0 /* 3 vars */) = 0"#,
+        r#"1  vfork() = 2"#,
+        r#"2  execve("/usr/bin/node", ["node", "worker.mjs"], 0x0 /* 3 vars */) = 0"#,
+    ]
+    .join("\n");
+    let v = check_run(&config(), vec![], Some(&log), None, None);
+    let rows: Vec<(&str, &str)> = v.captures.iter().map(|c| (c.kind.as_str(), c.basis.as_str())).collect();
+    assert_eq!(rows, [("exec", "allow.runtime (strace only)")]);
+}
+
+/// A floor of any one kind (lines, functions or branches) with no coverage recorded is a failure that says so; an
+/// annotation the hook never saw is "executed but not recorded" when coverage ran its sink's line, else
+/// "never reached" (its sink's line not run, the file never loaded, or no sink of its kind in its lines)
+#[test]
+fn coverage_floors_without_coverage_and_annotations_by_coverage() {
+    use pawtrail::coverage::{Counts, FileCoverage};
+    for floors in [CoverageMin { branches: Some(50.0), ..Default::default() }, CoverageMin { functions: Some(50.0), ..Default::default() }] {
+        let mut c = config();
+        c.coverage = floors;
+        let v = check_run(&c, vec![], None, None, None);
+        let f: Vec<&Finding> = v.findings.iter().filter(|f| f.rule == "coverage-missing").collect();
+        assert_eq!(f.len(), 1, "{:?}", v.findings);
+        assert!(f[0].fail, "a failure");
+        assert_eq!(f[0].detail.as_deref(), Some("no coverage was recorded (it is measured for JavaScript and TypeScript sources run by Node)"));
+    }
+    let file = |uncovered: Vec<usize>, not_loaded: bool| FileCoverage {
+        file: "/r/src/a.mts".into(),
+        lines: 40,
+        covered: 40 - uncovered.len(),
+        uncovered,
+        executable: (1..=40).collect(),
+        not_loaded,
+        ignored: vec![],
+        problems: vec![],
+        functions: Counts { total: 1, covered: 1 },
+        branches: Counts { total: 1, covered: 1 },
+        missed: vec![],
+    };
+    let rules = |cov: FileCoverage| -> Vec<String> {
+        let cov = [cov];
+        let mut r: Vec<String> = check_run(&config(), vec![], None, Some(0), Some(&cov))
+            .findings
+            .iter()
+            .map(|f| format!("{} {}", f.rule, f.site.as_deref().unwrap_or("")))
+            .collect();
+        r.sort();
+        r
+    };
+    // the sink at line 10 (fs.write) under the annotation at 9; none under 19 (net) and 29 (exec)
+    assert_eq!(rules(file(vec![], false)), ["executed-unrecorded src/a.mts:9", "uncovered src/a.mts:19", "uncovered src/a.mts:29"]);
+    assert_eq!(rules(file(vec![10], false)), ["uncovered src/a.mts:19", "uncovered src/a.mts:29", "uncovered src/a.mts:9"]);
+    // a sink of another kind on the net annotation's line is not its sink
+    let mut other = lint();
+    other.sinks.push(Sink { file: "/r/src/a.mts".into(), line: 20, kind: "fs.write", api: "fs.rmSync".into() });
+    let cov = [file(vec![], false)];
+    let v = check_run_lint(&other, &config(), vec![], None, Some(0), Some(&cov));
+    assert!(v.findings.iter().any(|f| f.rule == "uncovered" && f.site.as_deref() == Some("src/a.mts:19")), "{:?}", v.findings);
+    assert_eq!(rules(file(vec![], true)), ["uncovered src/a.mts:19", "uncovered src/a.mts:29", "uncovered src/a.mts:9"]);
+}
+
+/// A dynamic annotation (eval, a computed require) is never seen at run time: it is reported only when coverage shows
+/// its line did not run
+#[test]
+fn dynamic_annotations_only_by_coverage() {
+    use pawtrail::coverage::{Counts, FileCoverage};
+    let mut lint = lint();
+    lint.sinks.push(Sink { file: "/r/src/a.mts".into(), line: 50, kind: "dynamic", api: "eval".into() });
+    lint.annotations.push(Annotation {
+        file: "/r/src/a.mts".into(),
+        line: 49,
+        kind: "dynamic".into(),
+        patterns: vec!["*".into()],
+        reason: "r".into(),
+        start: 50,
+        end: 50,
+    });
+    let file = |uncovered: Vec<usize>| FileCoverage {
+        file: "/r/src/a.mts".into(),
+        lines: 60,
+        covered: 60 - uncovered.len(),
+        uncovered,
+        executable: (1..=60).collect(),
+        not_loaded: false,
+        ignored: vec![],
+        problems: vec![],
+        functions: Counts { total: 1, covered: 1 },
+        branches: Counts { total: 1, covered: 1 },
+        missed: vec![],
+    };
+    let at49 = |cov: Option<&[FileCoverage]>| {
+        check_run_lint(&lint, &config(), vec![], None, Some(0), cov)
+            .findings
+            .iter()
+            .filter(|f| f.site.as_deref() == Some("src/a.mts:49"))
+            .map(|f| f.rule)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(at49(None), Vec::<&str>::new(), "without coverage: unknown");
+    assert_eq!(at49(Some(&[file(vec![])])), Vec::<&str>::new(), "its line ran");
+    assert_eq!(at49(Some(&[file(vec![50])])), ["uncovered"]);
 }
 
 /// Each row lists its distinct calls (target, test, arguments) with how often each happened, up to CALLS_LIMIT (the rest
@@ -907,6 +1162,57 @@ fn rust_allowed_crates_and_processes_started_without_a_stack() {
     assert_eq!(v.findings.iter().filter(|f| f.fail).map(|f| f.rule).collect::<Vec<_>>(), ["strace-only"]);
 }
 
+/// A Rust tool's operations the sandbox denied carry where they came from (the tool's line, the crate); an ignored
+/// operation confirms no annotation; a process the tool started is put to the tool's own line in the spawn's stack,
+/// not to the standard library's or a crate's frames above it
+#[test]
+fn rust_denied_ignored_and_spawned() {
+    let frame = |o: u64| format!(" > /r/target/release/tool(f+0x1) [0x{o:x}]");
+    let log = [
+        r#"1  execve("/r/target/release/tool", ["tool"], 0x0 /* 3 vars */) = 0"#.to_string(),
+        // denied, from b.rs:7 through ureq
+        r#"1  openat(AT_FDCWD</r>, "/home/u/x", O_WRONLY|O_CREAT, 0666) = -1 EROFS (Read-only file system)"#.into(),
+        frame(4),
+        frame(3),
+        // ignored (/dev/**), from the annotated line a.mts:10: it confirms nothing
+        r#"1  openat(AT_FDCWD</r>, "/dev/null", O_WRONLY) = 3</dev/null>"#.into(),
+        frame(1),
+        frame(2),
+        // git started with posix_spawn: the spawn's stack goes through std and ureq to a.mts:30
+        r#"1  rt_sigprocmask(SIG_BLOCK, ~[], [], 8) = 0"#.into(),
+        frame(1),
+        frame(4),
+        frame(5),
+        r#"1  clone3({flags=CLONE_VM|CLONE_VFORK|CLONE_CLEAR_SIGHAND, exit_signal=SIGCHLD, stack=0x1, stack_size=0x9000}, 88 <unfinished ...>"#.into(),
+        r#"2  execve("/usr/bin/git", ["git", "status"], 0x0 /* 3 vars */) = 0"#.into(),
+        r#"1  <... clone3 resumed>) = 2"#.into(),
+        r#"2  openat(AT_FDCWD</r>, "/r/.git/index.lock", O_WRONLY|O_CREAT|O_EXCL, 0666) = 3</r/.git/index.lock>"#.into(),
+    ]
+    .join("\n");
+    let (config, lint, vars) = (config(), lint(), vars());
+    let v = verify(&VerifyInput {
+        config: &config,
+        lint: &lint,
+        hook: vec![],
+        strace: Some(parse_strace(&log, ROOT)),
+        vars: &vars,
+        own_paths: vec![],
+        exit_code: None,
+        coverage: None,
+        missing: vec![],
+        symbolize: Some(&fake_symbols),
+    })
+    .unwrap();
+    let denied = v.captures.iter().find(|c| c.rule == Some("sandbox-denied")).unwrap();
+    assert_eq!((denied.site.as_deref(), denied.pkg.as_deref()), (Some("src/b.rs:7"), Some("ureq")));
+    // the finding too, in the reports' failures
+    let denied = v.findings.iter().find(|f| f.rule == "sandbox-denied").unwrap();
+    assert_eq!((denied.site.as_deref(), denied.pkg.as_deref()), (Some("src/b.rs:7"), Some("ureq")));
+    let unhooked = v.findings.iter().find(|f| f.rule == "unhooked-not-allowed").unwrap();
+    assert_eq!(unhooked.origin.as_deref(), Some("src/a.mts:30"));
+    assert!(v.findings.iter().any(|f| f.rule == "uncovered" && f.site.as_deref() == Some("src/a.mts:9")), "the ignored write confirms nothing");
+}
+
 #[test]
 fn rust_stacks_decide_like_the_js_hook() {
     let frame = |o: u64| format!(" > /r/target/release/tool(f+0x1) [0x{o:x}]");
@@ -1085,7 +1391,11 @@ fn coverage_below_the_floors_and_malformed_exclusions_fail() {
             symbolize: None,
         })
         .unwrap();
-        v.findings.iter().filter(|f| f.fail).map(|f| format!("{} {}", f.rule, f.detail.as_deref().unwrap_or(""))).collect()
+        v.findings
+            .iter()
+            .filter(|f| f.fail)
+            .map(|f| format!("{}{} {}", f.rule, f.site.as_deref().map(|s| format!(" @{s}")).unwrap_or_default(), f.detail.as_deref().unwrap_or("")))
+            .collect()
     };
     assert_eq!(
         run(90.0, 80.0, 60.0, &[file(vec![])]),
@@ -1093,7 +1403,7 @@ fn coverage_below_the_floors_and_malformed_exclusions_fail() {
     );
     assert!(run(80.0, 75.0, 50.0, &[file(vec![])]).is_empty());
     let bad = Problem { line: 7, message: "coverage: ignore needs a reason (after \" -- \")".into() };
-    assert_eq!(run(0.0, 0.0, 0.0, &[file(vec![bad])]), ["coverage-ignore-invalid coverage: ignore needs a reason (after \" -- \")"]);
+    assert_eq!(run(0.0, 0.0, 0.0, &[file(vec![bad])]), ["coverage-ignore-invalid @src/a.mts:7 coverage: ignore needs a reason (after \" -- \")"]);
 }
 
 /// Two missing records are two findings, each with what is missing

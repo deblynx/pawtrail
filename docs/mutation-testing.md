@@ -16,7 +16,7 @@ The repository holds what a run needs:
 
 | Where | What |
 |---|---|
-| `Cargo.toml`, `[profile.mutants]` | The build profile of the mutants: faster to build than release, tests faster than in a debug build, with the line tables that one test needs (it maps the test binary's own addresses back to source lines) |
+| `Cargo.toml`, `[profile.mutants]` | The build profile of the mutants: not optimized (measured: a run takes 38% less than at opt-level 1; builds take half the time, tests a third more), with the line tables that one test needs (it maps the test binary's own addresses back to source lines) |
 | `.cargo/mutants.toml` | cargo-mutants' settings: that profile, and the mutants left out on purpose, each with its reason (see "Equivalent mutants") |
 | `PAWTRAIL_PROPTEST_CASES` | Fewer cases for the property tests (`200` is enough: a mutant they catch is caught in their first cases) |
 | `PAWTRAIL_REQUIRE_SANDBOX=1` | The sandboxed tests must run, not skip: without them, every mutant of the sandbox's code would survive |
@@ -48,12 +48,14 @@ where a mistake costs nothing:
 - **The tests give pawtrail only throwaway directories** to clear, never the repository or `/`: `/` and the home are
   checked with `check_out_dir`, which removes nothing. Keep it so when writing tests.
 
-`scripts/mutants.sh` runs it that way: it refuses to run as root (unless `MUTANTS_ALLOW_ROOT=1`, in a throwaway container or VM), checks that bwrap can make a sandbox, strace and
-Node 22 are there, picks the number of jobs from the cores and the memory (a quarter of the cores, 4 GB each), raises
-the tests' timeout floor (a loaded machine is slower than the unmutated run alone, and a timeout counts as caught), and
-writes the machine, the versions and the commit to `mutants.out/machine.txt`.
+`scripts/mutants.sh` runs it that way: it refuses to run as root (unless `MUTANTS_ALLOW_ROOT=1`, in a throwaway container or VM),
+checks that bwrap can make a sandbox, strace and Node 22 are there, looks at what the machine has free and limits the
+run's memory to it (below), picks the number of jobs from the idle cores (a quarter of them) and that limit (4 GB a
+job), raises the tests' timeout floor (a loaded machine is slower than the unmutated run alone, and a timeout counts as
+caught), and writes the machine, the plan, the versions and the commit to `mutants.out/machine.txt`.
 
 ```bash
+scripts/mutants.sh --check                  # first: what the machine has free, the limit and the jobs it would take
 scripts/mutants.sh                          # the whole crate
 scripts/mutants.sh --file src/verify.rs     # the arguments go to cargo mutants
 JOBS=16 OUT_DIR=/data scripts/mutants.sh    # another number of jobs; results in /data/mutants.out
@@ -68,9 +70,14 @@ The timeout bounds how long a mutant runs, not how much memory it takes. A mutan
 
 - **Write loops that cannot fail to advance.** A loop over an iterator (`for`, `while let Some(x) = it.next()`) has no
   index for a mutant to stop; pawtrail's loops that add while they run are written so.
-- **Run under a memory limit** on a shared machine, for the whole run, so that a mutant that escapes this is killed
-  alone: for example `systemd-run --user --scope -p MemoryMax=96G -p MemorySwapMax=0 scripts/mutants.sh` (systemd's
-  cgroups; the limit for the whole run, below what the machine's other users need).
+- **Run under a memory limit.** `scripts/mutants.sh` reads, before it starts, what the machine has: the memory free
+  (`MemAvailable`), swap in use, the load, the other users and what they use now, their login sessions. The run gets
+  what is free less a reserve for the system and the others (an eighth of the memory, at least 8 GB); with less than
+  one job's 4 GB it does not start. It keeps the limit with a cgroup where systemd makes one for the user
+  (`systemd-run --user --scope -p MemoryMax=… -p MemorySwapMax=0`, checked by reading the limit back inside a trial
+  scope), else with a watchdog that stops the run's largest process whenever the run as a whole goes over it. Either
+  way a runaway mutant is stopped alone (its tests fail: it counts as caught), and `machine.txt` says how many were.
+  `MUTANTS_MEMORY_LIMIT=96G` sets another limit; `--check` shows the plan without running.
 
 ## Reading the results
 
@@ -116,6 +123,9 @@ Rules of thumb:
 - **A survivor on one machine only** is a test that depends on its environment: the test of the earlier temporary
   directory built a path from TMPDIR's parent, which existed only when TMPDIR was one level deep. A test that needs a
   condition asserts it (`the path exists`), so that it fails instead of passing for nothing.
+- **A mutant caught in one run and missed in another**, with nothing changed between, was caught by a test that failed
+  for another reason (a flaky test, a loaded machine): read its log (`mutants.out/log/`) for the test that failed
+  before counting it.
 - **Check a new test against its mutant** before counting it: put the mutation in by hand (or `cargo mutants --re`),
   see the test fail, and take it out.
 
@@ -128,8 +138,11 @@ Rules of thumb:
 
 ## What it found in pawtrail
 
-The first run of the whole crate (1,693 mutants) had 273 survivors (a score of 83.1%). Working through
-them found:
+The first run of the whole crate (1,693 mutants) had 273 survivors (a score of 83.1%); after the work
+below, 3 (99.8% of 1,552 mutants), all in the one place left on purpose: the caller-address
+adjustment, which needs a real binary. (One of the three was caught in one run only: by a property test unrelated to it
+that failed on a rare input, an annotation pattern of "--", the separator of its reason. The generator is fixed, and
+that input is a test of its own.) Working through them found:
 
 - **Real bugs**, fixed with their tests:
   - A hook record that the current hook did not write (older, or made by hand) kept the values of fields named like

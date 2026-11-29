@@ -520,7 +520,8 @@ proptest! {
     #[test]
     fn annotations_parse_back(
         kind in prop::sample::select(vec!["fs.write", "net", "exec", "worker", "addon", "dynamic"]),
-        patterns in prop::collection::vec("[a-z{}/*.:0-9_-]{1,12}", 1..4),
+        // (not "--" alone: that is the separator of the reason, " -- "; see annotation_text in tests/units.rs)
+        patterns in prop::collection::vec("[a-z{}/*.:0-9_-]{1,12}".prop_filter("not the separator", |p| p != "--"), 1..4),
         reason in "[A-Za-z][A-Za-z ,.()'-]{0,30}[A-Za-z.)]",
     ) {
         let patterns = if kind == "dynamic" { vec![] } else { patterns };

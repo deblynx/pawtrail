@@ -20,8 +20,6 @@ use oxc_span::{GetSpan, SourceType};
 pub enum Tag {
     /// TypeScript's Identifier (references, names, bindings, labels)
     Ident,
-    /// TypeScript's PropertyAccessExpression (`a.b`, `a.#b`)
-    Member,
     /// TypeScript's CallExpression (including `import(...)` and `super(...)`)
     Call,
     New {
@@ -137,7 +135,6 @@ impl<'a> Builder<'a> {
     fn tag_of(&self, kind: &AstKind<'a>) -> Tag {
         match kind {
             AstKind::IdentifierReference(_) | AstKind::IdentifierName(_) | AstKind::BindingIdentifier(_) | AstKind::LabelIdentifier(_) => Tag::Ident,
-            AstKind::StaticMemberExpression(_) | AstKind::PrivateFieldExpression(_) => Tag::Member,
             AstKind::CallExpression(_) | AstKind::ImportExpression(_) => Tag::Call,
             AstKind::NewExpression(n) => Tag::New { error: is_error_new(n) },
             AstKind::AwaitExpression(_) | AstKind::YieldExpression(_) => Tag::Await,
@@ -260,8 +257,6 @@ impl<'a> Builder<'a> {
             AstKind::ExportDefaultDeclaration(d) => {
                 matches!(d.declaration, ExportDefaultDeclarationKind::FunctionDeclaration(_) | ExportDefaultDeclarationKind::ClassDeclaration(_))
             }
-            // A constructor's `constructor` is a keyword to TypeScript, not a name
-            AstKind::IdentifierName(_) => matches!(self.parent_kind(), Some(AstKind::MethodDefinition(m)) if m.kind == MethodDefinitionKind::Constructor),
             AstKind::Function(_) => match self.parent_kind() {
                 Some(AstKind::MethodDefinition(_)) => true,
                 Some(AstKind::ObjectProperty(p)) => p.method || p.kind != PropertyKind::Init,
