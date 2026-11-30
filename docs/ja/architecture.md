@@ -6,13 +6,14 @@
 
 ## 全体
 
-pawtrail は Rust の単一バイナリです(`src/main.rs` が `cli::run` を呼ぶ)。3 つのコマンドは、1 本の流れをどこまで進めるかの違いです。
+pawtrail は Rust の単一バイナリです(`src/main.rs` が `cli::run` を呼ぶ)。`lint`・`run`・`verify` の 3 つのコマンドは、1 本の流れをどこまで進めるかの違いです。`review`・`accept`・`prune`・`snapshot import` は、スナップショットと最後の verify の `report.json` を扱います。
 
 ```mermaid
 flowchart LR
   subgraph lint["lint"]
-    L1["lint.rs / lint_rs.rs<br/>sink と注釈"]
+    L1["lint.rs / lint_rs.rs<br/>sink"]
   end
+  S["pawtrail.snap<br/>(accept、prune、snapshot import)"]
   subgraph run["run(lint のあと)"]
     R1["run.rs<br/>strace → bwrap → テスト"]
     H["assets/hook.mjs<br/>すべての Node.js プロセスの中"]
@@ -26,7 +27,7 @@ flowchart LR
   subgraph verify["verify(run のあと、または単独)"]
     V1["strace.rs, stack.rs, symbolize.rs<br/>記録を読む"]
     V2["coverage.rs, classify.rs<br/>カバレッジと分類"]
-    V3["verify.rs<br/>判定と全キャプチャ"]
+    V3["verify.rs、sites.rs、snapshot.rs<br/>判定と全キャプチャ"]
     V4["report.rs + assets/report/<br/>report.md, comment.md, report.json, report.html"]
   end
   L1 --> R1
@@ -39,6 +40,7 @@ flowchart LR
   O3 --> V2
   O4 --> V3
   L1 --> V3
+  S --> V3
   V1 --> V3
   V2 --> V3
   V3 --> V4
@@ -46,16 +48,19 @@ flowchart LR
 
 - `lint` はソースを読んで終わります。
 - `run` は出力先を消し、strace の下でサンドボックスの中のテストを起動し、記録を書いてから `verify` に進みます。
-- `verify` は前回の `run` の記録を読み直します。サンドボックスは使いません。注釈や `pawtrail.json` を直して `verify` すると、テストを走らせ直さずに結果を確かめられます。
+- `verify` は前回の `run` の記録を読み直します。サンドボックスは使いません。`pawtrail.snap` や `pawtrail.json` を直して `verify` すると、テストを走らせ直さずに結果を確かめられます。
+- `accept` と `prune` は、最後の `report.json` の番号で `pawtrail.snap` を変え(その後でスナップショットが変わっていれば拒む。`report.json` が指紋を持つ)、続けて `verify` します。`review` は最後の `report.json` の違いを出します。`snapshot import` は `// pawtrail:` 注釈の理由を項目に移します(注釈から移るときに 1 回だけ)。
 
 ## モジュール
 
 | モジュール | 役割 | 使うもの |
 |---|---|---|
-| `cli` | コマンドライン: オプション、手順の順番、レポートの書き出し、終了コード(0 成功、1 問題・失敗あり、2 エラー) | ほぼすべて |
-| `config` | `pawtrail.json`: lint の対象、コマンド、`env`、`writable`、`vars`、`allow`、`ignore`、`coverage` | `patterns` |
+| `cli` | コマンドライン: オプション、手順の順番、レポートの書き出し、`review`・`accept`・`prune`・`snapshot import`、終了コード(0 成功、1 問題・失敗あり、2 エラー) | ほぼすべて |
+| `config` | `pawtrail.json`: lint の対象、コマンド、`env`、`writable`、`vars`、`allow.tests`、`ignore`、`coverage`、`snapshot.generalize` | `patterns`、`snapshot` |
+| `snapshot` | `pawtrail.snap`: 項目(site・kind・via・target・reason)、ファイルの読み書き、どの項目が操作を説明するか、宛先を項目のパターンに一般化すること | `patterns` |
+| `sites` | ソースの行を囲む関数を、修飾した名前で(`file#Type::method`・`file#Class.method`・`file#outer/inner`・`<module>`)。oxc と syn で。項目のキー | `ast` |
 | `patterns` | 宛先のパターン(`*`、`**`、`ホスト:ポート`、`unix:/パス`、`exec` のベース名)と変数(`{tmp}`、`{home}` など) | |
-| `lint` | JavaScript と TypeScript の sink・注釈と、問題(注釈の無い sink、sink や理由の無い注釈) | `ast`、`lint_rs` |
+| `lint` | JavaScript と TypeScript の sink(と、スナップショット以前の `// pawtrail:` 注釈。`snapshot import` のために読む) | `ast`、`lint_rs` |
 | `ast` | oxc で読んだ平らな構文木。TypeScript コンパイラの木の形に合わせる(最初の実装が使っていたもので、その結果が `tests/golden/`) | |
 | `lint_rs` | 同じことを Rust で(`syn`): 標準ライブラリの外部操作、HTTP のクレート、抜け道、テストコードの判定 | |
 | `run` | 出力先の準備(それ以外は消さない)、strace と bwrap のコマンドライン、フックの書き出し、テストの実行 | `config`、`strace` |
@@ -64,7 +69,7 @@ flowchart LR
 | `symbolize` | strace `-k` のスタック(バイナリと位置)を、バイナリの行テーブル(DWARF、addr2line)でソースの行に戻し、自分のコード・クレート・標準ライブラリを見分ける | `strace` |
 | `coverage` | V8 の出力(`NODE_V8_COVERAGE`)からの行・関数・分岐のカバレッジと、`// coverage: ignore` の除外 | |
 | `classify` | 通らなかったコードと除外の分類(高・要確認・低)。コードの形だけで決める | `ast`、`coverage` |
-| `verify` | 照合そのもの: フックの記録・strace の記録・注釈・ポリシーを合わせて、判定(`Finding`)と全キャプチャ(`Capture`)にする。判定の一覧(`RULES`) | 上のほとんど |
+| `verify` | 照合そのもの: フックの記録・strace の記録・スナップショット・ポリシーを合わせて、判定(`Finding`。新しい操作には番号と、足すことになる項目を付ける)と全キャプチャ(`Capture`)にする。判定の一覧(`RULES`) | 上のほとんど |
 | `report` | `report.md`、`comment.md`、`report.html` のデータと画面 | `verify`、`coverage`、`classify` |
 | `lang` | レポートと出力の言語(英語、`--lang ja` で日本語) | |
 | `util` | レポートを最初に書いた Node.js の関数と同じ動きをする補助(パス、数の書式、文字列の比較)と、引数の秘密の伏せ字(`redact`) | |
@@ -88,18 +93,18 @@ flowchart LR
 | `exit-code` | `run` | テストのコマンドの終了コード |
 | `tmpdir` | `run` | サンドボックスの `TMPDIR` の場所(OS の一時ディレクトリの中)。`verify` が `{tmp}` を展開し、次の `run` が消すために使う |
 | `report.md`、`comment.md`、`report.html` | `run`、`verify` | レポート。`--lang` の言語で書く |
-| `report.json` | `run`、`verify` | `summary`、`findings`、`captures`、`coverage`。言語にかかわらず、識別子(判定の ID、設定名)と英語 |
+| `report.json` | `run`、`verify` | `snapshot`(比べた `pawtrail.snap` の指紋)、`summary`、`findings`、`entries`(スナップショットと、各項目が現れた回数)、`captures`、`coverage`。言語にかかわらず、識別子(判定の ID、設定名)と英語。`review`・`accept`・`prune` が読む |
 
 サンドボックスの中で書く記録(`hook/`、`coverage/`)は、監査するコードが書き換えられます。`strace.log`・`exit-code`・`tmpdir` は書き換えられません。そのため判定の根拠は strace の記録で、フックの記録はスタックとテスト名を足すものです(README の「仕組み」の「記録の保護」を参照)。
 
 ## `verify` の中
 
 1. 記録を読む: strace の操作をプロセスごとに(`strace`)、フックの記録(`read_hook_logs`)、カバレッジ(`coverage`、続けて `classify`)。
-2. フックの記録ごとに: 最初の自分のコードのフレームとパッケージを取り(`stack`)、どの判定に当たるか、何が許すか(その行の注釈、`allow.tests`、`allow.dependencies`、`allow.runtime`、`ignore`)を決め、strace の記録のうち裏にある syscall と対応付ける。対応付けはプロセスと宛先の索引で引くので、件数に比例する時間で済む。
-3. フックの記録で説明できない strace の操作ごとに: フックのあるプロセスなら、`allow.runtime` が許さない限り失敗(「strace にだけ出る操作」)。フックの無いプロセスなら、スタック(Rust は `symbolize`)か `allow.unhooked` で判定し、プロセスを起動した行を「起動元」にする。
+2. フックの記録ごとに: 誰がしたか(`Who`): パッケージの外の一番内側のフレームを、それを囲む関数に対応づけ(`sites`)、一番内側のフレームのパッケージを `via` にする。テストのコードはファイルで。続けて判定する: `ignore`、判定済みの呼び出しの中の接続(`fetch`)、前の書き込みの続き(`rm -r`)、テストのコードなら `allow.tests`、それ以外はスナップショットの説明する項目か、新しい操作。strace の記録のうち裏にある syscall と対応付ける。対応付けはプロセスと宛先の索引で引くので、件数に比例する時間で済む。
+3. フックの記録で説明できない strace の操作ごとに: Rust のプロセスならスタックで誰がしたかを決める(`symbolize`)。フックのあるプロセスなら `<runtime>`(strace にだけ出た)。フックの無いプロセスなら、そのプロセスを起動した関数(フックの起動の記録か、起動のスタックから)、または `<command>` で、`via` はそのプログラム。続けて同じ判定。
 4. サンドボックスが拒否した試み(`EROFS`・`ENETUNREACH` など)、記録の欠落、テストのコマンドの失敗、カバレッジの下限、除外の書き方の誤りも判定にする。
-5. どの記録でも確かめられなかった注釈は、報告のみの判定にする。
-6. 並べる: 判定は `RULES` の順、全キャプチャは失敗を先に、続けて許した根拠の順。
+5. 何も説明しなかった項目と、その種類の項目の無い関数の sink(カバレッジで: 一度も通らなかったか、通ったのに記録が無いか)は、報告のみの判定にする。
+6. 並べる: 判定は `RULES` の順、続けて site の順。新しい操作、続けて現れなかった項目に番号を付ける。全キャプチャは失敗を先に、続けて許した根拠の順。新しい操作の項目は、宛先を一般化する(`snapshot::generalize`。実行の `mkdtemp` の接頭辞を使う)。
 
 ## どこを変えるか
 
@@ -108,10 +113,12 @@ flowchart LR
 | JavaScript の新しい sink を見分ける | `lint.rs`(静的な sink)、`assets/hook.mjs`(実行時の記録)。新しい種類で strace との対応の仕方が違うなら `verify.rs` も |
 | Rust の新しい sink を見分ける | `lint_rs.rs` |
 | 判定を足す | `verify.rs` の `RULES`(ID・英語・日本語)、`verify.rs` の中で判定するところ、両方の README の判定の表 |
+| site の関数の名付け方を変える | `sites.rs` と、`docs/snapshots.md` の site の表(両方の言語) |
+| 項目の対象の作り方を変える | `snapshot.rs` の `generalize` と、`docs/snapshots.md` の「対象」(両方の言語) |
 | レポートの文言を足す・変える | `report.rs` は `Lang::pick`、`assets/report/report.js` は `t(en, ja)`。必ず両方の言語で |
 | サンドボックスを変える | `run.rs`(`sandbox_args`)、両方の README の「仕組み」と「信頼の境界」 |
 
-pawtrail 自身のコードの外部操作にも `pawtrail` 注釈が要ります。CI が `pawtrail lint .` と自己監査(`pawtrail run .`)を走らせます。
+pawtrail 自身のコードの新しい外部操作は、pawtrail 自身の `pawtrail.snap` の新しい項目です。CI の自己監査(`pawtrail run .`)は、それが承認され(`pawtrail accept`)、`pawtrail.snap` が変更と一緒にコミットされるまで失敗します。
 
 ## テスト
 

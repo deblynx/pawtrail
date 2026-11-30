@@ -1,33 +1,45 @@
 {
   "findings": [
     {
-      "rule": "unannotated",
+      "rule": "new",
       "fail": true,
+      "number": 1,
       "kind": "fs.write",
-      "op": "writeFile",
       "targets": [
-        "{tmp}/out/a"
+        "/elsewhere"
       ],
-      "site": "src/b.mts:5",
+      "site": "<runtime>",
+      "entry": {
+        "site": "<runtime>",
+        "kind": "fs.write",
+        "target": "/elsewhere"
+      },
       "tests": [],
       "count": 1,
       "calls": [
         {
-          "target": "{tmp}/out/a",
-          "params": "writeFile()",
+          "target": "/elsewhere",
+          "params": "unlink()",
           "count": 1
         }
       ]
     },
     {
-      "rule": "outside-pattern",
+      "rule": "new",
       "fail": true,
+      "number": 2,
       "kind": "fs.write",
-      "op": "writeFile",
       "targets": [
         "{tmp}/elsewhere"
       ],
-      "site": "src/a.mts:10",
+      "site": "src/a.mts#w",
+      "at": "src/a.mts:10",
+      "signature": "function w()",
+      "entry": {
+        "site": "src/a.mts#w",
+        "kind": "fs.write",
+        "target": "{tmp}/elsewhere"
+      },
       "tests": [],
       "count": 1,
       "calls": [
@@ -39,33 +51,48 @@
       ]
     },
     {
-      "rule": "test-not-allowed",
+      "rule": "new",
       "fail": true,
+      "number": 3,
       "kind": "fs.write",
-      "op": "writeFile",
       "targets": [
-        "{home}/x"
+        "{tmp}/out/a"
       ],
-      "site": "test/a.test.mts:3",
+      "site": "src/b.mts#b",
+      "at": "src/b.mts:5",
+      "signature": "function b()",
+      "entry": {
+        "site": "src/b.mts#b",
+        "kind": "fs.write",
+        "target": "{tmp}/out/a"
+      },
       "tests": [],
       "count": 1,
       "calls": [
         {
-          "target": "{home}/x",
+          "target": "{tmp}/out/a",
           "params": "writeFile()",
           "count": 1
         }
       ]
     },
     {
-      "rule": "dependency-not-allowed",
+      "rule": "new",
       "fail": true,
+      "number": 4,
       "kind": "net",
-      "op": "connect",
       "targets": [
         "1.2.3.4:443"
       ],
-      "site": "src/c.mts:1",
+      "site": "src/c.mts#go",
+      "at": "src/c.mts:1",
+      "signature": "function go()",
+      "entry": {
+        "site": "src/c.mts#go",
+        "kind": "net",
+        "via": "evil",
+        "target": "1.2.3.4:443"
+      },
       "pkg": "evil",
       "tests": [],
       "count": 1,
@@ -78,40 +105,71 @@
       ]
     },
     {
-      "rule": "runtime-not-allowed",
+      "rule": "test-not-allowed",
       "fail": true,
       "kind": "fs.write",
-      "op": "unlink",
+      "op": "writeFile",
       "targets": [
-        "/elsewhere"
+        "{home}/x"
       ],
+      "site": "test/a.test.mts",
+      "at": "test/a.test.mts:3",
       "tests": [],
       "count": 1,
       "calls": [
         {
-          "target": "/elsewhere",
-          "params": "unlink()",
+          "target": "{home}/x",
+          "params": "writeFile()",
           "count": 1
         }
       ]
     },
     {
-      "rule": "uncovered",
+      "rule": "not-seen",
       "fail": false,
+      "number": 5,
       "kind": "exec",
-      "targets": [],
-      "site": "src/a.mts:29",
+      "targets": [
+        "git"
+      ],
+      "site": "src/a.mts#s",
+      "entry": {
+        "site": "src/a.mts#s",
+        "kind": "exec",
+        "target": "git",
+        "reason": "r"
+      },
       "tests": [],
       "count": 1,
-      "detail": "git"
+      "detail": "r"
+    },
+    {
+      "rule": "not-seen",
+      "fail": false,
+      "number": 6,
+      "kind": "fs.write",
+      "targets": [
+        "{tmp}/out/**"
+      ],
+      "site": "src/a.mts#w",
+      "entry": {
+        "site": "src/a.mts#w",
+        "kind": "fs.write",
+        "target": "{tmp}/out/**",
+        "reason": "r"
+      },
+      "tests": [],
+      "count": 1,
+      "detail": "r"
     }
   ],
   "captures": [
     {
       "source": "js",
-      "rule": "runtime-not-allowed",
+      "rule": "new",
       "basis": "",
       "kind": "fs.write",
+      "site": "<runtime>",
       "ok": false,
       "ops": [
         "unlink"
@@ -132,10 +190,36 @@
     },
     {
       "source": "js",
-      "rule": "unannotated",
+      "rule": "new",
       "basis": "",
       "kind": "fs.write",
-      "site": "src/b.mts:5",
+      "site": "src/a.mts#w",
+      "at": "src/a.mts:10",
+      "ok": false,
+      "ops": [
+        "writeFile"
+      ],
+      "targets": [
+        "{tmp}/elsewhere"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "{tmp}/elsewhere",
+          "params": "writeFile()",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "source": "js",
+      "rule": "new",
+      "basis": "",
+      "kind": "fs.write",
+      "site": "src/b.mts#b",
+      "at": "src/b.mts:5",
       "ok": false,
       "ops": [
         "writeFile"
@@ -156,10 +240,11 @@
     },
     {
       "source": "js",
-      "rule": "dependency-not-allowed",
+      "rule": "new",
       "basis": "",
       "kind": "net",
-      "site": "src/c.mts:1",
+      "site": "src/c.mts#go",
+      "at": "src/c.mts:1",
       "pkg": "evil",
       "ok": false,
       "ops": [
@@ -184,7 +269,8 @@
       "rule": "test-not-allowed",
       "basis": "",
       "kind": "fs.write",
-      "site": "test/a.test.mts:3",
+      "site": "test/a.test.mts",
+      "at": "test/a.test.mts:3",
       "ok": false,
       "ops": [
         "writeFile"
@@ -205,33 +291,10 @@
     },
     {
       "source": "js",
-      "rule": "outside-pattern",
-      "basis": "annotation src/a.mts:9",
-      "kind": "fs.write",
-      "site": "src/a.mts:10",
-      "ok": false,
-      "ops": [
-        "writeFile"
-      ],
-      "targets": [
-        "{tmp}/elsewhere"
-      ],
-      "tests": [],
-      "count": 1,
-      "confirmed": 0,
-      "calls": [
-        {
-          "target": "{tmp}/elsewhere",
-          "params": "writeFile()",
-          "count": 1
-        }
-      ]
-    },
-    {
-      "source": "js",
-      "basis": "allow.dependencies.undici + annotation src/a.mts:19",
+      "basis": "pawtrail.snap",
       "kind": "net",
-      "site": "src/a.mts:20",
+      "site": "src/a.mts#c",
+      "at": "src/a.mts:20",
       "pkg": "undici",
       "ok": true,
       "ops": [
@@ -258,7 +321,31 @@
     "processes": 0,
     "hookedProcesses": 1,
     "sinks": 1,
-    "annotations": 3,
-    "covered": 2
-  }
+    "entries": 3,
+    "entriesSeen": 1
+  },
+  "entries": [
+    {
+      "site": "src/a.mts#w",
+      "kind": "fs.write",
+      "target": "{tmp}/out/**",
+      "reason": "r",
+      "count": 0
+    },
+    {
+      "site": "src/a.mts#c",
+      "kind": "net",
+      "via": "undici",
+      "target": "*",
+      "reason": "r",
+      "count": 1
+    },
+    {
+      "site": "src/a.mts#s",
+      "kind": "exec",
+      "target": "git",
+      "reason": "r",
+      "count": 0
+    }
+  ]
 }

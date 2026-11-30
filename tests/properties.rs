@@ -161,6 +161,7 @@ proptest! {
 mod run {
     use pawtrail::config::{Allow, Config, CoverageMin, Policy};
     use pawtrail::lint::{Annotation, LintResult, Sink};
+    use pawtrail::snapshot::{Entry, Snapshot};
     use pawtrail::strace::parse_strace;
     use pawtrail::verify::{verify, HookRecord, VarList, Verified, VerifyInput};
     use proptest::prelude::*;
@@ -184,14 +185,10 @@ mod run {
             env: vec![],
             writable: vec![],
             vars: vec![],
-            allow: Policy {
-                tests: allow(&[("fs.write", &["{tmp}/**"])]),
-                runtime: allow(&[("exec", &["{node}"])]),
-                unhooked: allow(&[("exec", &["{node}"])]),
-                dependencies: [("undici".to_string(), allow(&[("net", &["*"])]))].into(),
-            },
+            allow: Policy { tests: allow(&[("fs.write", &["{tmp}/**"])]) },
             ignore: if ignore_all { allow(all) } else { allow(&[("fs.write", &["/dev/**"])]) },
             coverage: CoverageMin::default(),
+            generalize: vec![],
         }
     }
 
@@ -316,7 +313,31 @@ mod run {
         log.join("\n")
     }
 
+    /// What the tool does, as accepted (the sources do not exist: every line is outside a function, `<module>`)
+    pub fn snapshot() -> Snapshot {
+        let e = |site: &str, kind: &str, via: Option<&str>, target: &str| Entry {
+            site: site.into(),
+            kind: kind.into(),
+            via: via.map(String::from),
+            target: target.into(),
+            reason: None,
+        };
+        Snapshot {
+            entries: vec![
+                e("src/a.mts#<module>", "fs.write", None, "{tmp}/out/**"),
+                e("src/a.mts#<module>", "net", None, "127.0.0.1:*"),
+                e("src/a.mts#<module>", "net", Some("undici"), "*"),
+                e("src/a.mts#<module>", "exec", None, "git"),
+                e("<runtime>", "exec", None, "{node}"),
+            ],
+        }
+    }
+
     pub fn check(config: &Config, records: &[Value], log: &str, exit_code: Option<i64>, missing: &[String]) -> Verified {
+        check_with(config, &snapshot(), records, log, exit_code, missing)
+    }
+
+    pub fn check_with(config: &Config, snapshot: &Snapshot, records: &[Value], log: &str, exit_code: Option<i64>, missing: &[String]) -> Verified {
         let (lint, vars) = (lint(), vars());
         let mut hook: Vec<HookRecord> = vec![serde_json::from_value(json!({ "seq": 0, "pid": 1, "kind": "start" })).unwrap()];
         for (i, r) in records.iter().enumerate() {
@@ -327,6 +348,7 @@ mod run {
         verify(&VerifyInput {
             config,
             lint: &lint,
+            snapshot,
             hook,
             strace: Some(parse_strace(log, ROOT)),
             vars: &vars,
@@ -335,28 +357,21 @@ mod run {
             coverage: None,
             missing: missing.to_vec(),
             symbolize: None,
+            sites: None,
         })
         .unwrap()
     }
 }
 
 /// The rules about one operation (the others are about the run as a whole)
-const OPERATION_RULES: [&str; 8] = [
-    "unannotated",
-    "outside-pattern",
-    "test-not-allowed",
-    "dependency-not-allowed",
-    "runtime-not-allowed",
-    "strace-only",
-    "unhooked-not-allowed",
-    "sandbox-denied",
-];
+const OPERATION_RULES: [&str; 3] = ["new", "test-not-allowed", "sandbox-denied"];
 
 proptest! {
     #![proptest_config(ProptestConfig { cases: cases(3000), ..ProptestConfig::default() })]
 
     /// For any run: verify does not fail; it gives the same result twice; every failing operation shows up in the list of
-    /// captures with the same count; ignoring everything leaves no failing operation; no secret reaches the reports
+    /// captures with the same count; ignoring everything leaves no failing operation; no secret reaches the reports; and
+    /// once every new operation's entry is accepted, no operation is new (an entry explains the targets it was made from)
     #[test]
     fn verify_invariants(
         records in prop::collection::vec(run::record(), 0..12),
@@ -376,7 +391,15 @@ proptest! {
             let captured: usize = v.captures.iter().filter(|c| c.rule == Some(rule)).map(|c| c.count).sum();
             prop_assert_eq!(found, captured, "{}", rule);
         }
-        prop_assert!(v.findings.iter().all(|f| f.fail || ["uncovered", "executed-unrecorded"].contains(&f.rule)));
+        prop_assert!(v.findings.iter().all(|f| f.fail || ["uncovered", "executed-unrecorded", "not-seen"].contains(&f.rule)));
+        // the numbers: 1, 2, ... over the new operations, then the entries not seen
+        let numbers: Vec<usize> = v.findings.iter().filter_map(|f| f.number).collect();
+        prop_assert_eq!(numbers, (1..=v.findings.iter().filter(|f| f.entry.is_some()).count()).collect::<Vec<_>>());
+        let mut accepted = run::snapshot();
+        accepted.entries.extend(v.findings.iter().filter(|f| f.rule == "new").map(|f| f.entry.clone().unwrap()));
+        let after = run::check_with(&run::config(false), &accepted, &records, &log, exit_code, &missing);
+        let still: Vec<String> = after.findings.iter().filter(|f| f.rule == "new").map(|f| format!("{:?} {:?}", f.entry, f.targets)).collect();
+        prop_assert!(still.is_empty(), "new after accepting: {:?}", still);
         prop_assert!(!json(&v).contains(run::SECRET), "a secret in the reports");
 
         let ignored = run::check(&run::config(true), &records, &log, exit_code, &missing);
@@ -563,34 +586,37 @@ proptest! {
         prop_assert_eq!(back, lines);
     }
 
-    /// In a generated program, every sink is found, and exactly the ones without an annotation are problems
+    /// In a generated program, every sink is found, and every annotation is read (for `pawtrail snapshot import`); a
+    /// sink without one is no problem
     #[test]
-    fn lint_finds_every_sink_and_every_missing_annotation(lines in prop::collection::vec(0..5u8, 0..30)) {
+    fn lint_finds_every_sink_and_reads_every_annotation(lines in prop::collection::vec(0..5u8, 0..30)) {
         let mut src = vec!["import fs from 'node:fs';".to_string(), "import { spawn } from 'node:child_process';".to_string()];
-        let (mut sinks, mut missing) = (0, 0);
+        let (mut sinks, mut annotated) = (0, 0);
         for l in &lines {
             match l {
                 0 => {
                     src.push("// pawtrail: fs.write {tmp}/** -- writes the output".into());
                     src.push("fs.writeFileSync('a', 'b');".into());
                     sinks += 1;
+                    annotated += 1;
                 }
                 1 => {
                     src.push("fs.mkdirSync('d', { recursive: true });".into());
                     sinks += 1;
-                    missing += 1;
                 }
                 2 => {
                     src.push("spawn('git', ['status']); // pawtrail: exec git -- reads the status".into());
                     sinks += 1;
+                    annotated += 1;
                 }
                 3 => src.push("const x = fs.readFileSync('r', 'utf8');".into()),
                 _ => src.push("// fs.writeFileSync('c', 'd') in a comment is not code".into()),
             }
         }
-        let (s, _, issues) = pawtrail::lint::lint_file("/r/src/gen.mts", &src.join("\n"));
+        let (s, a, issues) = pawtrail::lint::lint_file("/r/src/gen.mts", &src.join("\n"));
         prop_assert_eq!(s.len(), sinks);
-        prop_assert_eq!(issues.len(), missing, "{:?}", issues);
+        prop_assert_eq!(a.len(), annotated);
+        prop_assert!(issues.is_empty(), "{:?}", issues);
     }
 }
 

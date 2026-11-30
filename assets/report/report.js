@@ -32,6 +32,13 @@
     if (m && files.has(m[1])) return h('a', { href: `#cov:${m[1]}:${m[2]}`, class: 'mono' }, text);
     return h('span', { class: 'mono' }, text);
   }
+  /** Where an operation came from: its site (a function of the tool: file#function), with the line it was at (a link to
+   * the coverage view when the file has coverage); or the code that started its process */
+  function siteOf(r) {
+    if (!r.site) return siteLink(r.origin, STARTED_BY);
+    const at = r.at && r.at !== r.site ? h('span', { class: 'at' }, ' ', siteLink(r.at)) : '';
+    return h('span', { title: r.signature || undefined }, h('span', { class: 'mono' }, r.site), at);
+  }
 
   // ---------------------------------------------------------------- sortable, filterable table
   /** detail(row): what a click on the row opens below it (null: nothing to open) */
@@ -218,7 +225,10 @@
   // ---------------------------------------------------------------- header
   const S = D.summary;
   const fails = D.findings.filter((f) => f.fail);
-  const reports = D.findings.filter((f) => !f.fail);
+  const news = D.findings.filter((f) => f.rule === 'new');
+  const notSeen = D.findings.filter((f) => f.rule === 'not-seen');
+  const otherFails = fails.filter((f) => f.rule !== 'new');
+  const reports = D.findings.filter((f) => !f.fail && f.rule !== 'not-seen');
   const exclusions = D.files.flatMap((f) => f.ignored.map((g) => ({ ...g, file: f.file })));
   const missed = D.files.flatMap((f) => f.missed.map((m) => ({ ...m, file: f.file })));
   const card = (k, v, sub, cls) => h('div', { class: `card ${cls || ''}` }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, v, sub ? h('small', {}, sub) : ''));
@@ -259,13 +269,16 @@
         exclusions.length,
         `${T.risk.high} ${exclusions.filter((g) => g.risk?.level === 'high').length} ${t('·', '・')} ${T.risk.review} ${exclusions.filter((g) => g.risk?.level === 'review').length}`,
       ),
-      card(t('Annotations', '注釈'), `${S.covered} / ${S.annotations}`, t('reached by the tests', 'テストで通った')),
+      card(t('Differences', '違い'), news.length + notSeen.length, t(`new ${news.length} · not seen ${notSeen.length}`, `新しい操作 ${news.length} ・ 現れなかった項目 ${notSeen.length}`), news.length ? 'bad' : ''),
+      card(t('Snapshot', 'スナップショット'), `${S.entriesSeen} / ${S.entries}`, t('entries seen in this run', 'この実行で現れた項目')),
     ),
   );
 
   // ---------------------------------------------------------------- tabs
   const tabs = [
-    { id: 'summary', label: t('Verdicts', '判定'), n: fails.length, bad: fails.length > 0, build: buildSummary },
+    { id: 'diff', label: t('Differences', '違い'), n: news.length + notSeen.length, bad: news.length > 0, build: buildDiff },
+    { id: 'summary', label: t('Other verdicts', 'ほかの判定'), n: otherFails.length, bad: otherFails.length > 0, build: buildSummary },
+    { id: 'snap', label: t('Snapshot', 'スナップショット'), n: D.entries.length, build: buildSnapshot },
     { id: 'ops', label: t('Observed operations', '観測された外部操作'), n: D.captures.length, build: buildOps },
     { id: 'excl', label: t('Exclusions', '除外'), n: exclusions.length, build: buildExclusions },
     { id: 'cov', label: t('Coverage', 'カバレッジ'), n: missed.length || undefined, bad: missed.length > 0, build: buildCoverage },
@@ -287,21 +300,109 @@
   function route() {
     const hash = decodeURIComponent(location.hash.slice(1));
     const [id, ...rest] = hash.split(':');
-    show(id || 'summary', rest.join(':'));
+    show(id || 'diff', rest.join(':'));
   }
   window.addEventListener('hashchange', route);
 
   // ---------------------------------------------------------------- verdicts
   const FUNCTION = t('function', '関数');
   const BRANCH = t('branch', '分岐');
+  // ---------------------------------------------------------------- differences from the snapshot
+  const numCol = { key: 'number', label: '#', num: true, value: (f) => f.number, cls: 'nw' };
+  function buildDiff() {
+    const el = h(
+      'section',
+      {},
+      h(
+        'p',
+        { class: 'lead' },
+        t(
+          'What the tests did that the snapshot (pawtrail.snap) does not say, and what it says that the tests did not do. This page only shows them: accept or remove them in the terminal, by number, and commit pawtrail.snap with the change.',
+          'テストがしたのにスナップショット(pawtrail.snap)に無いことと、スナップショットにあるのにテストがしなかったことです。このページは見せるだけです。承認と削除は端末で番号を指定して行い、pawtrail.snap を変更と一緒にコミットします。',
+        ),
+      ),
+      h('pre', { class: 'cmd' }, 'pawtrail accept <n>… [--as <pattern>] [--reason <text>]\npawtrail prune <n>…'),
+      h('h2', {}, t(`New operations (${news.length}): failures`, `新しい操作(${news.length} 件): 失敗`)),
+      news.length
+        ? table({
+            columns: [
+              numCol,
+              { key: 'site', label: t('Site', '場所'), value: (f) => f.site || '', render: siteOf, cls: 'mid' },
+              { key: 'kind', label: t('Kind', '種類'), value: (f) => f.kind || '' },
+              { key: 'via', label: t('Via', '経由'), value: (f) => f.pkg || '' },
+              { key: 'entry', label: t('Entry target', '項目の対象'), value: (f) => f.entry.target, render: (f) => h('span', { class: 'mono' }, f.entry.target), cls: 'wide' },
+              { key: 'target', label: t('Targets (examples)', '宛先(例)'), value: (f) => (f.targets || []).join(' '), render: (f) => examplesOf(f, 'target'), cls: 'wide' },
+              { key: 'tests', label: t('Test (examples)', 'テスト(例)'), value: (f) => (f.tests || []).join(' '), render: (f) => examplesOf(f, 'test', 't'), cls: 'mid' },
+              { key: 'count', label: t('Count', '回数'), num: true, value: (f) => f.count },
+            ],
+            rows: news,
+            detail: callsOf,
+            search: (f) => JSON.stringify(f),
+            filters: [{ label: t('Kind', '種類'), value: (f) => f.kind || '' }],
+            sort: { key: 'number', dir: 1 },
+          })
+        : h('div', { class: 'tablewrap' }, h('div', { class: 'empty' }, t('None: the snapshot explains every operation', 'ありません: スナップショットがすべての操作を説明しています'))),
+      h('h2', {}, t(`Entries not seen (${notSeen.length}): reported only`, `現れなかった項目(${notSeen.length} 件): 報告のみ`)),
+      notSeen.length
+        ? table({
+            columns: [
+              numCol,
+              { key: 'site', label: t('Site', '場所'), value: (f) => f.site || '', render: (f) => h('span', { class: 'mono' }, f.site) },
+              { key: 'kind', label: t('Kind', '種類'), value: (f) => f.kind || '' },
+              { key: 'via', label: t('Via', '経由'), value: (f) => f.pkg || '' },
+              { key: 'entry', label: t('Target', '対象'), value: (f) => f.entry.target, render: (f) => h('span', { class: 'mono' }, f.entry.target), cls: 'wide' },
+              { key: 'reason', label: t('Reason', '理由'), value: (f) => f.entry.reason || '' },
+            ],
+            rows: notSeen,
+            sort: { key: 'number', dir: 1 },
+          })
+        : h('div', { class: 'tablewrap' }, h('div', { class: 'empty' }, t('None', 'ありません'))),
+    );
+    return { el };
+  }
+
+  // ---------------------------------------------------------------- the snapshot
+  function buildSnapshot() {
+    const el = h(
+      'section',
+      {},
+      h(
+        'p',
+        { class: 'lead' },
+        t(
+          'Every entry of pawtrail.snap: one kind of operation, on one target pattern, made by one function of the tool (through a package or a program when "via" says so), with how many operations of this run it explained.',
+          'pawtrail.snap のすべての項目です。項目は、ツールの 1 つの関数がする(「経由」があればそのパッケージかプログラムを通して)、1 種類の操作の、1 つの対象のパターンです。この実行の操作をいくつ説明したかを付けています。',
+        ),
+      ),
+      D.entries.length
+        ? table({
+            columns: [
+              { key: 'site', label: t('Site', '場所'), value: (e) => e.site, render: (e) => h('span', { class: 'mono' }, e.site) },
+              { key: 'kind', label: t('Kind', '種類'), value: (e) => e.kind },
+              { key: 'via', label: t('Via', '経由'), value: (e) => e.via || '' },
+              { key: 'target', label: t('Target', '対象'), value: (e) => e.target, render: (e) => h('span', { class: 'mono' }, e.target), cls: 'wide' },
+              { key: 'reason', label: t('Reason', '理由'), value: (e) => e.reason || '' },
+              { key: 'count', label: t('Seen', '回数'), num: true, value: (e) => e.count },
+            ],
+            rows: D.entries,
+            search: (e) => [e.site, e.kind, e.via, e.target, e.reason].join(' '),
+            filters: [{ label: t('Kind', '種類'), value: (e) => e.kind }],
+            sort: { key: 'site', dir: 1 },
+          })
+        : h('div', { class: 'tablewrap' }, h('div', { class: 'empty' }, t('No snapshot yet: pawtrail accept --all makes the first one', 'スナップショットはまだありません: pawtrail accept --all で最初のものができます'))),
+    );
+    return { el };
+  }
+
+  // ---------------------------------------------------------------- other verdicts
   function buildSummary() {
     const failCols = [
       { key: 'rule', label: t('Verdict', '判定'), value: (f) => T.rule[f.rule], render: (f) => h('span', { class: 'badge b-bad' }, T.rule[f.rule] + (f.detail ? t(` (${f.detail})`, `(${f.detail})`) : '')) },
       { key: 'kind', label: t('Kind', '種類'), value: (f) => f.kind || '' },
       { key: 'op', label: t('Operation', '操作'), value: (f) => f.op || '' },
       { key: 'target', label: t('Target (examples)', '宛先(例)'), value: (f) => (f.targets || []).join(' '), render: (f) => examplesOf(f, 'target'), cls: 'wide' },
-      { key: 'site', label: t('Origin', '発生箇所'), value: (f) => f.site || f.origin || '', render: (f) => (f.site ? siteLink(f.site) : siteLink(f.origin, STARTED_BY)) },
-      { key: 'pkg', label: t('Package', 'パッケージ'), value: (f) => f.pkg || '' },
+      { key: 'site', label: t('Origin', '発生箇所'), value: (f) => f.site || f.origin || '', render: siteOf },
+      { key: 'pkg', label: t('Via', '経由'), value: (f) => f.pkg || '' },
       { key: 'process', label: t('Process', 'プロセス'), value: (f) => f.process || '', render: (f) => h('span', { class: 'mono' }, f.process || '') },
       { key: 'tests', label: t('Test (examples)', 'テスト(例)'), value: (f) => (f.tests || []).join(' '), render: (f) => examplesOf(f, 'test', 't'), cls: 'mid' },
       { key: 'count', label: t('Count', '回数'), num: true, value: (f) => f.count },
@@ -313,21 +414,21 @@
         'p',
         { class: 'lead' },
         t(
-          'Any failure makes the exit code 1. "Observed operations" has every operation, the allowed ones included.',
-          '失敗があると終了コード 1 になります。下の「観測された外部操作」には、許可されたものも含めて全部の操作があります。',
+          'Any failure makes the exit code 1 (new operations are under "Differences"). "Observed operations" has every operation, the allowed ones included.',
+          '失敗があると終了コード 1 になります(新しい操作は「違い」にあります)。「観測された外部操作」には、許可されたものも含めて全部の操作があります。',
         ),
       ),
-      h('h2', {}, t(`Failures (${fails.length})`, `失敗(${fails.length} 件)`)),
-      fails.length
-        ? table({ columns: failCols, rows: fails, detail: callsOf, search: (f) => JSON.stringify(f), filters: [{ label: t('Verdict', '判定'), value: (f) => T.rule[f.rule] }], sort: { key: 'rule', dir: 1 } })
+      h('h2', {}, t(`Failures (${otherFails.length})`, `失敗(${otherFails.length} 件)`)),
+      otherFails.length
+        ? table({ columns: failCols, rows: otherFails, detail: callsOf, search: (f) => JSON.stringify(f), filters: [{ label: t('Verdict', '判定'), value: (f) => T.rule[f.rule] }], sort: { key: 'rule', dir: 1 } })
         : h('div', { class: 'tablewrap' }, h('div', { class: 'empty' }, t('No failures', '失敗はありません'))),
-      h('h2', {}, t(`Annotations the records could not confirm (${reports.length})`, `記録で確かめられなかった注釈(${reports.length} 件)`)),
+      h('h2', {}, t(`Sinks in functions with no entry (${reports.length}): reported only`, `項目の無い関数の sink(${reports.length} 件): 報告のみ`)),
       reports.length
         ? table({
             columns: [
-              { key: 'site', label: t('Annotation', '注釈'), value: (f) => f.site, render: (f) => siteLink(f.site) },
+              { key: 'site', label: t('Site', '場所'), value: (f) => f.site, render: siteOf },
               { key: 'kind', label: t('Kind', '種類'), value: (f) => f.kind },
-              { key: 'detail', label: t('Patterns', 'パターン'), value: (f) => f.detail || '', render: (f) => h('span', { class: 'mono' }, f.detail || '') },
+              { key: 'detail', label: 'API', value: (f) => f.detail || '', render: (f) => h('span', { class: 'mono' }, f.detail || '') },
               { key: 'rule', label: t('State', '状態'), value: (f) => T.rule[f.rule] },
             ],
             rows: reports,
@@ -342,27 +443,19 @@
   const STARTED_BY = t('started by ', '起動元 ');
   const FAILED = t('failure', '失敗');
   const ALLOWED = t('allowed', '許可');
-  const ANNOTATION = t('annotation', '注釈');
   const AREA_TESTS = t('test code', 'テストコード');
   const AREA_TOOL = t('the tool', 'ツール本体');
   function basisGroup(c) {
     if (c.rule) return FAILED;
-    if (c.basis.startsWith('annotation ')) return ANNOTATION;
-    if (c.basis.startsWith('allow.dependencies')) return 'allow.dependencies';
-    if (c.basis.startsWith('allow.')) return c.basis.replace(/ ?[((].*$/, '');
+    if (c.basis === 'pawtrail.snap') return 'pawtrail.snap';
+    if (c.basis.startsWith('allow.')) return c.basis;
     if (c.basis === 'ignore') return 'ignore';
     return t('other (follow-ups, inside fetch, ...)', 'その他(後続・fetch の中など)');
   }
   function buildOps() {
     const rows = D.captures.map((c) => ({ ...c, area: c.basis === 'allow.tests' ? AREA_TESTS : AREA_TOOL }));
-    const basisCell = (c) => {
-      if (c.rule) return '';
-      // basisText is basis in the page's language; an annotation becomes a link to its line
-      const m = /(?:annotation|注釈) (\S+:\d+)/.exec(c.basisText);
-      if (!m) return h('span', { class: 'mono' }, c.basisText);
-      const [before, after] = c.basisText.split(m[0]);
-      return h('span', {}, before ? h('span', { class: 'mono' }, before) : '', `${ANNOTATION} `, siteLink(m[1]), after ? h('span', { class: 'mono' }, after) : '');
-    };
+    // (basisText is basis in the page's language)
+    const basisCell = (c) => (c.rule ? '' : h('span', { class: 'mono' }, c.basisText));
     const el = h(
       'section',
       {},
@@ -370,8 +463,8 @@
         'p',
         { class: 'lead' },
         t(
-          'Every external operation recorded while the tests ran (file writes, connections, started processes, Workers, native addons). Operations of the same kind from the same place share a row, with up to 3 examples of targets and test names. Click a row or ▸ (with the keyboard: Tab and Enter) to show all its calls, counted by target, test and arguments. "Reason" is the annotation or the setting that allowed the operation; "strace" is how many of the JS calls strace also saw the syscall of.',
-          'テストの実行中に記録したすべての外部操作(ファイルの書き込み・通信・プロセスの起動・Worker・ネイティブアドオン)です。同じ場所・同じ種類のものは1行にまとめ、宛先とテスト名は例を最大 3 つ出します。行か ▸ を押す(キーボードでは Tab と Enter)と、呼び出しを全件(宛先・テスト・引数ごとに回数付き)表示します。「根拠」はその操作を通した注釈か設定、「strace」は JS の呼び出しの裏の syscall を strace でも確認できた数です。',
+          'Every external operation recorded while the tests ran (file writes, connections, started processes, Workers, native addons). Operations of the same kind from the same place share a row, with up to 3 examples of targets and test names. Click a row or ▸ (with the keyboard: Tab and Enter) to show all its calls, counted by target, test and arguments. "Reason" is what allowed the operation (pawtrail.snap: an entry of the snapshot); "strace" is how many of the JS calls strace also saw the syscall of.',
+          'テストの実行中に記録したすべての外部操作(ファイルの書き込み・通信・プロセスの起動・Worker・ネイティブアドオン)です。同じ場所・同じ種類のものは1行にまとめ、宛先とテスト名は例を最大 3 つ出します。行か ▸ を押す(キーボードでは Tab と Enter)と、呼び出しを全件(宛先・テスト・引数ごとに回数付き)表示します。「根拠」はその操作を通したもの(pawtrail.snap はスナップショットの項目)、「strace」は JS の呼び出しの裏の syscall を strace でも確認できた数です。',
         ),
       ),
       table({
@@ -389,8 +482,8 @@
           { key: 'kind', label: t('Kind', '種類'), value: (c) => c.kind },
           { key: 'ops', label: t('Operation', '操作'), value: (c) => c.ops.join(', '), render: (c) => h('span', { class: 'mono' }, c.ops.join(', ')) },
           { key: 'targets', label: t('Target (examples)', '宛先(例)'), value: (c) => c.targets.join(' '), render: (c) => examplesOf(c, 'target'), cls: 'wide' },
-          { key: 'site', label: t('Origin', '発生箇所'), value: (c) => c.site || c.origin || '', render: (c) => (c.site ? siteLink(c.site) : siteLink(c.origin, STARTED_BY)) },
-          { key: 'pkg', label: t('Package', 'パッケージ'), value: (c) => c.pkg || '' },
+          { key: 'site', label: t('Origin', '発生箇所'), value: (c) => c.site || c.origin || '', render: siteOf },
+          { key: 'pkg', label: t('Via', '経由'), value: (c) => c.pkg || '' },
           { key: 'process', label: t('Process', 'プロセス'), value: (c) => c.process || '', render: (c) => h('span', { class: 'mono' }, c.process || '') },
           { key: 'tests', label: t('Test (examples)', 'テスト(例)'), value: (c) => c.tests.join(' '), render: (c) => examplesOf(c, 'test', 't'), cls: 'mid' },
           { key: 'count', label: t('Count', '回数'), num: true, value: (c) => c.count },
@@ -508,8 +601,8 @@
         'p',
         { class: 'lead' },
         t(
-          'The coverage of every process the tests ran (child processes and Workers included), merged. Choose a file to see each line as reached / not reached / excluded, with the external operations, the annotations and the code that never ran over it.',
-          'テストを走らせたすべてのプロセス(子プロセス・Worker を含む)のカバレッジを合わせたものです。ファイルを選ぶと、行ごとに 通った / 通らなかった / 除外 と、外部操作の箇所・注釈・通らなかった処理を重ねて表示します。',
+          'The coverage of every process the tests ran (child processes and Workers included), merged. Choose a file to see each line as reached / not reached / excluded, with the external operations and the code that never ran over it.',
+          'テストを走らせたすべてのプロセス(子プロセス・Worker を含む)のカバレッジを合わせたものです。ファイルを選ぶと、行ごとに 通った / 通らなかった / 除外 と、外部操作の箇所・通らなかった処理を重ねて表示します。',
         ),
       ),
       missedSection,
@@ -537,14 +630,6 @@
         );
       for (const m of f.missed) note(m.line, 'missed', riskBadge(m.risk), t(` ${m.kind === 'function' ? 'function' : 'branch'} not reached (${m.line}:${m.col})`, ` 通らなかった${m.kind === 'function' ? '関数' : '分岐'}(${m.line}:${m.col})`));
       for (const k of f.sinks) note(k.line, 'sink', t(`external operation: ${k.api} (${k.kind})`, `外部操作: ${k.api}(${k.kind})`));
-      for (const a of f.annotations) note(
-          a.line,
-          'ann',
-          t(
-            `pawtrail annotation: ${a.kind} ${a.patterns.join(', ')} — ${a.reason} (covers lines ${a.start}–${a.end})`,
-            `pawtrail 注釈: ${a.kind} ${a.patterns.join(', ')} — ${a.reason}(${a.start}〜${a.end} 行に効く)`,
-          ),
-        );
       const interesting = new Set();
       const mark = (n) => {
         for (let i = n - 2; i <= n + 2; i++) interesting.add(i);

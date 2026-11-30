@@ -1,9 +1,11 @@
 //! The whole check on records the code under audit can shape: hook records (JSON lines) and strace's output. Never
-//! fails, gives the same result twice, and every failing operation is in the list of captures with the same count
+//! fails, gives the same result twice, every failing operation is in the list of captures with the same count, and
+//! once every new operation's entry is in the snapshot, no operation is new
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use pawtrail::config::{Config, CoverageMin, Policy};
-use pawtrail::lint::{Annotation, LintResult, Sink};
+use pawtrail::lint::{LintResult, Sink};
+use pawtrail::snapshot::{Entry, Snapshot};
 use pawtrail::verify::{verify, HookRecord, VarList, VerifyInput};
 
 fn config() -> Config {
@@ -16,14 +18,10 @@ fn config() -> Config {
         env: vec![],
         writable: vec![],
         vars: vec![],
-        allow: Policy {
-            tests: allow("fs.write", "{tmp}/**"),
-            runtime: allow("exec", "{node}"),
-            unhooked: allow("exec", "{node}"),
-            dependencies: [("undici".to_string(), allow("net", "*"))].into(),
-        },
+        allow: Policy { tests: allow("fs.write", "{tmp}/**") },
         ignore: allow("fs.write", "/dev/**"),
         coverage: CoverageMin::default(),
+        generalize: vec![],
     }
 }
 
@@ -35,8 +33,21 @@ fuzz_target!(|data: &[u8]| {
     let lint = LintResult {
         files: vec![file.clone()],
         sinks: vec![Sink { file: file.clone(), line: 10, kind: "fs.write", api: "fs.writeFileSync".into() }],
-        annotations: vec![Annotation { file, line: 9, kind: "fs.write".into(), patterns: vec!["{tmp}/**".into()], reason: "r".into(), start: 10, end: 10 }],
         ..Default::default()
+    };
+    let entry = |site: &str, kind: &str, via: Option<&str>, target: &str| Entry {
+        site: site.into(),
+        kind: kind.into(),
+        via: via.map(String::from),
+        target: target.into(),
+        reason: None,
+    };
+    let snapshot = Snapshot {
+        entries: vec![
+            entry("src/a.mts#<module>", "fs.write", None, "{tmp}/**"),
+            entry("src/a.mts#<module>", "net", Some("undici"), "*"),
+            entry("<runtime>", "exec", None, "{node}"),
+        ],
     };
     let list: Vec<(String, String)> =
         [("tmp", "/t"), ("cwd", "/r"), ("root", "/r"), ("home", "/h"), ("node", "/usr/bin/node"), ("hosttmp", "/tmp"), ("coverage", "/o/c")]
@@ -45,10 +56,11 @@ fuzz_target!(|data: &[u8]| {
             .collect();
     let vars = VarList { map: list.iter().cloned().collect(), list };
     let c = config();
-    let run = || {
+    let run_with = |snapshot: &Snapshot| {
         verify(&VerifyInput {
             config: &c,
             lint: &lint,
+            snapshot,
             hook: hook.clone(),
             strace: Some(pawtrail::strace::parse_strace(strace_text, "/r")),
             vars: &vars,
@@ -57,8 +69,10 @@ fuzz_target!(|data: &[u8]| {
             coverage: None,
             missing: vec![],
             symbolize: None,
+            sites: None,
         })
     };
+    let run = || run_with(&snapshot);
     let Ok(v) = run() else { return };
     let again = run().unwrap();
     let json = |v: &pawtrail::verify::Verified| serde_json::json!({ "f": v.findings, "c": v.captures }).to_string();
@@ -68,4 +82,9 @@ fuzz_target!(|data: &[u8]| {
         let captured: usize = v.captures.iter().filter(|c| c.rule == Some(f.rule)).map(|c| c.count).sum();
         assert_eq!(found, captured, "{}", f.rule);
     }
+    let mut accepted = snapshot.clone();
+    accepted.entries.extend(v.findings.iter().filter(|f| f.rule == "new").filter_map(|f| f.entry.clone()));
+    let after = run_with(&accepted).unwrap();
+    let still: Vec<_> = after.findings.iter().filter(|f| f.rule == "new").map(|f| (&f.entry, &f.targets)).collect();
+    assert!(still.is_empty(), "new after accepting: {still:?}");
 });

@@ -1,10 +1,12 @@
-//! The check (hook and strace records against the annotations and the policy), and whole runs in the real sandbox
+//! The check (hook and strace records against the snapshot and the policy), and whole runs in the real sandbox
 
 mod common;
 
 use common::TempDir;
 use pawtrail::config::{Allow, Config, CoverageMin, Policy};
-use pawtrail::lint::{Annotation, LintResult, Sink};
+use pawtrail::lint::{LintResult, Sink};
+use pawtrail::sites::Sites;
+use pawtrail::snapshot::{Entry, Snapshot};
 use pawtrail::strace::parse_strace;
 use pawtrail::verify::{verify, Finding, HookRecord, VarList, Verified, VerifyInput};
 use serde_json::{json, Value};
@@ -26,14 +28,10 @@ fn config() -> Config {
         env: vec![],
         writable: vec![],
         vars: vec![],
-        allow: Policy {
-            tests: allow("fs.write", &["{tmp}/**"]),
-            runtime: allow("exec", &["{node}"]),
-            unhooked: allow("exec", &["{node}"]),
-            dependencies: [("undici".to_string(), allow("net", &["*"]))].into(),
-        },
+        allow: Policy { tests: allow("fs.write", &["{tmp}/**"]) },
         ignore: allow("fs.write", &["/dev/**"]),
         coverage: CoverageMin::default(),
+        generalize: vec![],
     }
 }
 
@@ -45,21 +43,51 @@ fn vars() -> VarList {
     VarList { map: list.iter().cloned().collect(), list }
 }
 
+/// A source file with named functions at the given lines (first and last), the other lines empty
+fn source(functions: &[(&str, usize, usize)], rust: bool) -> String {
+    let n = functions.iter().map(|f| f.2).max().unwrap_or(0) + 5;
+    let mut lines = vec![String::new(); n];
+    for (name, a, b) in functions {
+        lines[a - 1] = if rust { format!("fn {name}() {{") } else { format!("function {name}() {{") };
+        lines[b - 1] = "}".into();
+    }
+    lines.join("\n")
+}
+
+/// The functions of the sources the records name (the files do not exist): src/a.mts has w (lines 8-12, a write at 10),
+/// c (18-22, a connection at 20), s (28-32, a spawn at 30) and d (48-52, an eval at 50), and line 40 outside every
+/// function; src/b.mts has b (3-7); src/c.mts has go (1-2); src/b.rs has b (5-9)
+fn sites(path: &str) -> Sites {
+    match path {
+        "/r/src/a.mts" => Sites::of(path, &source(&[("w", 8, 12), ("c", 18, 22), ("s", 28, 32), ("d", 48, 52)], false)),
+        "/r/src/b.mts" => Sites::of(path, &source(&[("b", 3, 7)], false)),
+        "/r/src/c.mts" => Sites::of(path, &source(&[("go", 1, 2)], false)),
+        "/r/src/b.rs" => Sites::of(path, &source(&[("b", 5, 9)], true)),
+        _ => Sites::default(),
+    }
+}
+
+fn entry(site: &str, kind: &str, via: Option<&str>, target: &str) -> Entry {
+    Entry { site: site.into(), kind: kind.into(), via: via.map(String::from), target: target.into(), reason: Some("r".into()) }
+}
+
+/// What the tool does, as accepted: w writes under {tmp}/out, c connects through undici, s starts git
+fn snapshot_of_the_tool() -> Snapshot {
+    Snapshot {
+        entries: vec![
+            entry("src/a.mts#w", "fs.write", None, "{tmp}/out/**"),
+            entry("src/a.mts#c", "net", Some("undici"), "*"),
+            entry("src/a.mts#s", "exec", None, "git"),
+        ],
+    }
+}
+
 fn lint() -> LintResult {
     let file = "/r/src/a.mts".to_string();
-    let ann = |line: usize, kind: &str, pattern: &str| Annotation {
-        file: file.clone(),
-        line,
-        kind: kind.into(),
-        patterns: vec![pattern.into()],
-        reason: "r".into(),
-        start: line + 1,
-        end: line + 1,
-    };
     LintResult {
         files: vec![file.clone()],
         sinks: vec![Sink { file: file.clone(), line: 10, kind: "fs.write", api: "fs.writeFileSync".into() }],
-        annotations: vec![ann(9, "fs.write", "{tmp}/out/**"), ann(19, "net", "*"), ann(29, "exec", "git")],
+        annotations: vec![],
         issues: vec![],
         test_code: vec![],
     }
@@ -80,61 +108,106 @@ fn rec(mut r: Value) -> HookRecord {
     serde_json::from_value(r).unwrap()
 }
 
-fn check(config: &Config, hook: Vec<HookRecord>, strace_log: Option<&str>) -> Verified {
-    check_with(config, &vars(), hook, strace_log)
+/// Everything verify reads, with the defaults of these tests
+struct Run<'a> {
+    config: Config,
+    vars: VarList,
+    lint: LintResult,
+    snapshot: Snapshot,
+    hook: Vec<HookRecord>,
+    log: Option<String>,
+    own_paths: Vec<String>,
+    exit_code: Option<i64>,
+    coverage: Option<&'a [pawtrail::coverage::FileCoverage]>,
+    missing: Vec<String>,
+    rust: bool,
+    /// A start record of process 1 first (a process with the JS hook)
+    hooked: bool,
 }
 
-fn check_with(config: &Config, vars: &VarList, hook: Vec<HookRecord>, strace_log: Option<&str>) -> Verified {
-    check_lint(config, vars, &lint(), hook, strace_log)
+impl<'a> Run<'a> {
+    fn new(hook: Vec<HookRecord>, log: Option<&str>) -> Run<'a> {
+        Run {
+            config: config(),
+            vars: vars(),
+            lint: lint(),
+            snapshot: snapshot_of_the_tool(),
+            hook,
+            log: log.map(String::from),
+            own_paths: vec![],
+            exit_code: None,
+            coverage: None,
+            missing: vec![],
+            rust: false,
+            hooked: true,
+        }
+    }
+
+    fn verify(self) -> Verified {
+        let mut all = if self.hooked { vec![rec(json!({ "kind": "start" }))] } else { vec![] };
+        all.extend(self.hook);
+        verify(&VerifyInput {
+            config: &self.config,
+            lint: &self.lint,
+            snapshot: &self.snapshot,
+            hook: all,
+            strace: self.log.as_deref().map(|l| parse_strace(l, ROOT)),
+            vars: &self.vars,
+            own_paths: self.own_paths,
+            exit_code: self.exit_code,
+            coverage: self.coverage,
+            missing: self.missing,
+            symbolize: if self.rust { Some(&fake_symbols) } else { None },
+            sites: Some(&sites),
+        })
+        .unwrap()
+    }
 }
 
-fn check_lint(config: &Config, vars: &VarList, lint: &LintResult, hook: Vec<HookRecord>, strace_log: Option<&str>) -> Verified {
-    let mut all = vec![rec(json!({ "kind": "start" }))];
-    all.extend(hook);
-    verify(&VerifyInput {
-        config,
-        lint,
-        hook: all,
-        strace: strace_log.map(|l| parse_strace(l, ROOT)),
-        vars,
-        own_paths: vec![],
-        exit_code: None,
-        coverage: None,
-        missing: vec![],
-        symbolize: None,
-    })
-    .unwrap()
+fn check(hook: Vec<HookRecord>, strace_log: Option<&str>) -> Verified {
+    Run::new(hook, strace_log).verify()
 }
 
-/// The whole result (every finding and capture with all their fields, and the summary) against
-/// tests/golden/verify/<name>.json: the rules a test lists say which checks fired, the snapshot what each of them says
-/// (kind, site, origin, package, process, basis, targets, calls). A difference is a change of behavior: fix it, or, if it
-/// is intended, read the new file and set PAWTRAIL_UPDATE_GOLDEN=1 to write it.
-fn snapshot(name: &str, v: &Verified) {
-    let got = json!({ "findings": v.findings, "captures": v.captures, "summary": v.summary });
+/// The whole result (every finding and capture with all their fields, the summary and the snapshot's entries) against
+/// tests/golden/verify/<name>.json: the rules a test lists say which checks fired, the golden file what each of them says
+/// (kind, site, origin, package, process, basis, targets, calls, the entry a new operation would add). A difference is a
+/// change of behavior: fix it, or, if it is intended, read the new file and set PAWTRAIL_UPDATE_GOLDEN=1 to write it.
+fn golden(name: &str, v: &Verified) {
+    let got = json!({ "findings": v.findings, "captures": v.captures, "summary": v.summary, "entries": v.entries });
     common::golden_text(&format!("verify/{name}.json"), &(serde_json::to_string_pretty(&got).unwrap() + "\n"));
 }
 
+/// A finding in a line: its rule, number, site, `via`, the entry a new operation would add, and the origin
+fn line(f: &Finding) -> String {
+    let mut s = f.rule.to_string();
+    if let Some(n) = f.number {
+        s += &format!(" #{n}");
+    }
+    if let Some(site) = &f.site {
+        s += &format!(" {site}");
+    }
+    if let Some(p) = &f.pkg {
+        s += &format!(" via {p}");
+    }
+    if let (Some(e), "new") = (&f.entry, f.rule) {
+        s += &format!(" {} {}", e.kind, e.target);
+    }
+    if let Some(o) = &f.origin {
+        s += &format!(" <- {o}");
+    }
+    s
+}
+
 fn rules(name: &str, hook: Vec<HookRecord>, strace_log: Option<&str>) -> Vec<String> {
-    let line = |f: &Finding| {
-        let mut s = f.rule.to_string();
-        if let Some(site) = &f.site {
-            s += &format!(" {site}");
-        }
-        if let Some(o) = &f.origin {
-            s += &format!(" <- {o}");
-        }
-        s
-    };
-    let v = check(&config(), hook, strace_log);
-    snapshot(name, &v);
+    let v = check(hook, strace_log);
+    golden(name, &v);
     v.findings.iter().map(line).collect()
 }
 
 #[test]
-fn annotated_inside_the_pattern_only_the_uncovered_annotations_are_reported() {
-    let r = rules("inside-the-pattern", vec![rec(json!({ "op": "writeFile", "target": "/tmp-x/out/a", "stack": stack(&["w (/r/src/a.mts:10:3)"]) }))], None);
-    assert_eq!(r, ["uncovered src/a.mts:19", "uncovered src/a.mts:29"]);
+fn explained_operations_pass_and_the_entries_not_seen_are_reported() {
+    let r = rules("explained", vec![rec(json!({ "op": "writeFile", "target": "/tmp-x/out/a", "stack": stack(&["w (/r/src/a.mts:10:3)"]) }))], None);
+    assert_eq!(r, ["not-seen #1 src/a.mts#c via undici", "not-seen #2 src/a.mts#s"]);
 }
 
 #[test]
@@ -142,32 +215,38 @@ fn each_rule() {
     let r = rules(
         "each-rule",
         vec![
-            rec(json!({ "op": "writeFile", "target": "/tmp-x/elsewhere", "stack": stack(&["w (/r/src/a.mts:10:3)"]) })), // outside-pattern
-            rec(json!({ "op": "writeFile", "target": "/tmp-x/out/a", "stack": stack(&["w (/r/src/b.mts:5:1)"]) })),      // unannotated
-            rec(json!({ "op": "writeFile", "target": "/home/u/x", "stack": stack(&["t (/r/test/a.test.mts:3:1)"]) })),   // test-not-allowed
-            // an allowed dependency, called from an annotated line
+            // another target: new
+            rec(json!({ "op": "writeFile", "target": "/tmp-x/elsewhere", "stack": stack(&["w (/r/src/a.mts:10:3)"]) })),
+            // the same target from another function: new
+            rec(json!({ "op": "writeFile", "target": "/tmp-x/out/a", "stack": stack(&["w (/r/src/b.mts:5:1)"]) })),
+            // test code outside allow.tests
+            rec(json!({ "op": "writeFile", "target": "/home/u/x", "stack": stack(&["t (/r/test/a.test.mts:3:1)"]) })),
+            // a dependency the snapshot names, called from its function
             rec(
                 json!({ "kind": "net", "op": "connect", "target": "1.2.3.4:443", "stack": stack(&["c (/r/node_modules/undici/x.js:1:1)", "f (/r/src/a.mts:20:5)"]) }),
             ),
-            // dependency-not-allowed
+            // another dependency: new
             rec(
                 json!({ "kind": "net", "op": "connect", "target": "1.2.3.4:443", "stack": stack(&["c (/r/node_modules/evil/x.js:1:1)", "f (/r/src/c.mts:1:1)"]) }),
             ),
-            // the single removals inside an rm -r: ignored
+            // the single removals inside an rm -r: left out
             rec(json!({ "op": "unlink", "target": "/tmp-x/out/a/child", "stack": stack(&["rimraf (node:internal/fs/rimraf:79:5)"]) })),
-            rec(json!({ "op": "unlink", "target": "/elsewhere", "stack": stack(&["x (node:internal/x:1:1)"]) })), // runtime-not-allowed
+            // the runtime's own: new, at <runtime>
+            rec(json!({ "op": "unlink", "target": "/elsewhere", "stack": stack(&["x (node:internal/x:1:1)"]) })),
         ],
         None,
     );
     assert_eq!(
         r,
         [
-            "unannotated src/b.mts:5",
-            "outside-pattern src/a.mts:10",
-            "test-not-allowed test/a.test.mts:3",
-            "dependency-not-allowed src/c.mts:1",
-            "runtime-not-allowed",
-            "uncovered src/a.mts:29",
+            "new #1 <runtime> fs.write /elsewhere",
+            "new #2 src/a.mts#w fs.write {tmp}/elsewhere",
+            "new #3 src/b.mts#b fs.write {tmp}/out/a",
+            "new #4 src/c.mts#go via evil net 1.2.3.4:443",
+            "test-not-allowed test/a.test.mts",
+            "not-seen #5 src/a.mts#s",
+            // (w wrote elsewhere only)
+            "not-seen #6 src/a.mts#w",
         ]
     );
 }
@@ -181,20 +260,30 @@ fn strace_explained_by_the_hook_strace_only_unhooked_and_sandbox_denied() {
     let log = [
         r#"1  execve("/usr/bin/node", ["node", "t.mts"], 0x0 /* 3 vars */) = 0"#,
         r#"1  openat(AT_FDCWD</r>, "/tmp-x/out/a", O_WRONLY|O_CREAT, 0666) = 3</tmp-x/out/a>"#, // explained
-        r#"1  openat(AT_FDCWD</r>, "/tmp-x/hidden", O_WRONLY|O_CREAT, 0666) = 3</tmp-x/hidden>"#, // strace-only
+        r#"1  openat(AT_FDCWD</r>, "/tmp-x/hidden", O_WRONLY|O_CREAT, 0666) = 3</tmp-x/hidden>"#, // strace only
         r#"1  openat(AT_FDCWD</r>, "/home/u/.x", O_WRONLY|O_CREAT, 0666) = -1 EROFS (Read-only file system)"#, // sandbox-denied
         r#"1  openat(AT_FDCWD</r>, "/dev/null", O_WRONLY|O_CLOEXEC) = 4</dev/null>"#, // ignored
-        // strace-only: a loopback connection the hook did not see
+        // strace only: a loopback connection the hook did not see
         r#"1  connect(5<socket:[1]>, {sa_family=AF_INET, sin_port=htons(9), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)"#,
         r#"1  vfork() = 2"#,
         r#"2  execve("/usr/bin/git", ["git", "status"], 0x0 /* 3 vars */) = 0"#, // explained by the hook's exec
-        r#"2  openat(AT_FDCWD</r>, ".git/index.lock", O_WRONLY|O_CREAT|O_EXCL, 0666) = 3</r/.git/index.lock>"#, // unhooked
+        r#"2  openat(AT_FDCWD</r>, ".git/index.lock", O_WRONLY|O_CREAT|O_EXCL, 0666) = 3</r/.git/index.lock>"#, // git's: new
     ]
     .join("\n");
     assert_eq!(
         rules("strace-explained", hook, Some(&log)),
-        ["strace-only", "strace-only", "unhooked-not-allowed <- src/a.mts:30", "sandbox-denied", "uncovered src/a.mts:19"]
+        [
+            "new #1 <runtime> fs.write {tmp}/hidden",
+            "new #2 <runtime> net 127.0.0.1:9",
+            "new #3 src/a.mts#s via git fs.write {root}/.git/index.lock <- src/a.mts:30",
+            "sandbox-denied <runtime>",
+            "not-seen #4 src/a.mts#c via undici",
+        ]
     );
+    // what strace alone saw says so
+    let v = check(vec![], Some(&log));
+    let f = v.findings.iter().find(|f| f.rule == "new" && f.kind.as_deref() == Some("net")).unwrap();
+    assert_eq!(f.detail.as_deref(), Some(pawtrail::verify::STRACE_ONLY));
 }
 
 #[test]
@@ -208,9 +297,9 @@ fn strace_an_operation_on_a_link_that_still_exists_matches_the_link_not_its_targ
         format!(r#"1  symlinkat("{}/target", AT_FDCWD</r>, "{}/link") = 0"#, dir.0, dir.0),
     ]
     .join("\n");
-    let mut c = config();
-    c.allow.tests = allow("fs.write", &["**"]);
-    let v = check(&c, hook, Some(&log));
+    let mut run = Run::new(hook, Some(&log));
+    run.config.allow.tests = allow("fs.write", &["**"]);
+    let v = run.verify();
     assert!(v.findings.iter().all(|f| !f.fail), "{:?}", v.findings.iter().map(|f| f.rule).collect::<Vec<_>>());
 }
 
@@ -232,10 +321,10 @@ fn strace_a_path_with_dotdot_after_a_link_is_resolved_like_the_kernel_does_on_bo
         format!(r#"1  renameat2(AT_FDCWD</r>, "{}/link/../y.tmp", AT_FDCWD</r>, "{given}", 0) = 0"#, dir.0),
     ]
     .join("\n");
-    let mut c = config();
+    let mut run = Run::new(hook, Some(&log));
     let real = format!("{}/real/**", dir.0);
-    c.allow.tests = allow("fs.write", &[real.as_str()]);
-    let v = check(&c, hook, Some(&log));
+    run.config.allow.tests = allow("fs.write", &[real.as_str()]);
+    let v = run.verify();
     assert!(v.findings.iter().all(|f| !f.fail));
     // One row (the write and the rename both land on real/x.txt), both confirmed by strace
     let rows: Vec<(Vec<String>, usize)> =
@@ -247,14 +336,16 @@ fn strace_a_path_with_dotdot_after_a_link_is_resolved_like_the_kernel_does_on_bo
 /// connection when the ports agree
 #[test]
 fn strace_a_connection_by_name_matches_its_address() {
-    let hook = vec![rec(json!({ "kind": "net", "op": "connect", "target": "localhost:9", "stack": stack(&["c (/r/src/a.mts:20:3)"]) }))];
+    let hook = vec![rec(
+        json!({ "kind": "net", "op": "connect", "target": "localhost:9", "stack": stack(&["c (/r/node_modules/undici/x.js:1:1)", "c (/r/src/a.mts:20:3)"]) }),
+    )];
     let log = [
         r#"1  execve("/usr/bin/node", ["node", "t.mts"], 0x0 /* 3 vars */) = 0"#,
         r#"1  connect(5<socket:[1]>, {sa_family=AF_INET, sin_port=htons(9), sin_addr=inet_addr("127.0.0.1")}, 16) = 0"#,
     ]
     .join("\n");
-    let v = check(&config(), hook, Some(&log));
-    assert!(v.findings.iter().all(|f| f.rule == "uncovered"), "{:?}", v.findings.iter().map(|f| f.rule).collect::<Vec<_>>());
+    let v = check(hook, Some(&log));
+    assert!(v.findings.iter().all(|f| !f.fail), "{:?}", v.findings.iter().map(line).collect::<Vec<_>>());
     let row = v.captures.iter().find(|c| c.kind == "net").unwrap();
     assert_eq!((row.count, row.confirmed), (1, 1), "the hook's connect, confirmed by strace");
 }
@@ -267,7 +358,7 @@ fn reports_in_full() {
     use pawtrail::coverage::{Counts, FileCoverage, Ignored, Missed, Risk};
     use pawtrail::lang::Lang;
     use pawtrail::report::{comment_markdown, markdown};
-    let mut hook = vec![
+    let hook = vec![
         rec(json!({ "op": "writeFile", "target": "/tmp-x/elsewhere", "test": "t1", "stack": stack(&["w (/r/src/a.mts:10:3)"]) })),
         rec(json!({ "op": "writeFile", "target": "/tmp-x/out/a", "params": ["utf8"], "stack": stack(&["w (/r/src/b.mts:5:1)"]) })),
         rec(json!({ "op": "writeFile", "target": "/home/u/x", "stack": stack(&["t (/r/test/a.test.mts:3:1)"]) })),
@@ -275,10 +366,10 @@ fn reports_in_full() {
         rec(json!({ "op": "unlink", "target": "/elsewhere", "stack": stack(&["x (node:internal/x:1:1)"]) })),
         rec(json!({ "op": "writeFile", "target": "/tmp-x/t", "test": "t2", "stack": stack(&["t (/r/test/a.test.mts:4:1)"]) })),
         rec(json!({ "op": "writeFile", "target": "/dev/null", "stack": stack(&["w (/r/src/a.mts:40:3)"]) })),
+        rec(json!({ "kind": "exec", "op": "spawn", "target": "/usr/bin/git", "args": ["status"], "stack": stack(&["s (/r/src/a.mts:30:3)"]) })),
+        // an operation without a target
+        rec(json!({ "kind": "net", "op": "connect", "stack": stack(&["c (/r/src/b.mts:6:1)"]) })),
     ];
-    hook.push(rec(json!({ "kind": "exec", "op": "spawn", "target": "/usr/bin/git", "args": ["status"], "stack": stack(&["s (/r/src/a.mts:30:3)"]) })));
-    // an operation without a target
-    hook.push(rec(json!({ "kind": "net", "op": "connect", "stack": stack(&["c (/r/src/b.mts:6:1)"]) })));
     let log = [
         r#"1  execve("/usr/bin/node", ["node", "t.mts"], 0x0 /* 3 vars */) = 0"#,
         r#"1  openat(AT_FDCWD</r>, "/tmp-x/hidden", O_WRONLY|O_CREAT, 0666) = 3</tmp-x/hidden>"#,
@@ -288,7 +379,10 @@ fn reports_in_full() {
         r#"2  openat(AT_FDCWD</r>, ".git/index.lock", O_WRONLY|O_CREAT|O_EXCL, 0666) = 3</r/.git/index.lock>"#,
     ]
     .join("\n");
-    let v = check(&config(), hook, Some(&log));
+    let mut lint = lint();
+    // a sink in a function with no entry, whose line ran (b.mts is not in the coverage below: never reached)
+    lint.sinks.push(Sink { file: "/r/src/a.mts".into(), line: 50, kind: "dynamic", api: "eval".into() });
+    lint.sinks.push(Sink { file: "/r/src/b.mts".into(), line: 4, kind: "exec", api: "child_process.spawn".into() });
     let missed = |line: usize, kind: &'static str, name: Option<&str>, risk: Option<(&'static str, &'static str)>| Missed {
         line,
         col: 1,
@@ -303,7 +397,7 @@ fn reports_in_full() {
         file: "/r/src/a.mts".into(),
         lines: 40,
         covered: 30,
-        uncovered: vec![2, 3, 4, 9, 20, 21, 22, 23, 30, 31],
+        uncovered: vec![2, 3, 4, 9, 20, 21, 22, 23, 30, 31, 50],
         executable: (1..=40).collect(),
         not_loaded: false,
         ignored: vec![
@@ -327,13 +421,16 @@ fn reports_in_full() {
     let whole = FileCoverage { file: "/r/src/whole.mts".into(), uncovered: vec![], covered: 40, ignored: vec![], missed: vec![], ..coverage[0].clone() };
     let lines = FileCoverage { file: "/r/src/lines.mts".into(), uncovered: vec![7], covered: 39, ignored: vec![], missed: vec![], ..coverage[0].clone() };
     coverage.extend([whole, lines]);
+    let mut run = Run::new(hook, Some(&log));
+    run.lint = lint.clone();
+    run.coverage = Some(&coverage);
+    let v = run.verify();
     let mut summary = v.summary.clone();
     summary.lines = Some(pawtrail::verify::Counts { total: 40, covered: 30 });
     summary.functions = Some(pawtrail::verify::Counts { total: 8, covered: 5 });
     summary.branches = Some(pawtrail::verify::Counts { total: 10, covered: 6 });
-    let lint = lint();
     for (lang, tag) in [(Lang::En, "en"), (Lang::Ja, "ja")] {
-        let md = markdown(&v.findings, &summary, &v.captures, Some(&coverage), Some(&lint), ROOT, lang);
+        let md = markdown(&v.findings, &summary, &v.captures, &v.entries, Some(&coverage), Some(&lint), ROOT, lang);
         common::golden_text(&format!("report/report.{tag}.md"), &md);
         let comment = comment_markdown("tool", ROOT, &summary, &v.findings, &v.captures, Some(&coverage), lang);
         common::golden_text(&format!("report/comment.{tag}.md"), &comment);
@@ -350,39 +447,39 @@ fn exec_targets_are_kept_as_given() {
     // (the temporary directory as {hosttmp}, or under no variable: whatever TMPDIR the machine has)
     let base = pawtrail::util::dirname(&dir.0);
     let target = |hosttmp: &str| {
-        let mut vars = vars();
-        for (k, v) in vars.list.iter_mut() {
+        let mut run = Run::new(vec![rec(json!({ "kind": "exec", "op": "spawn", "target": prog, "stack": stack(&["s (/r/src/a.mts:30:3)"]) }))], None);
+        for (k, v) in run.vars.list.iter_mut() {
             if k == "hosttmp" {
                 *v = hosttmp.into();
             }
         }
-        vars.map.insert("hosttmp".into(), hosttmp.into());
-        let hook = vec![rec(json!({ "kind": "exec", "op": "spawn", "target": prog, "stack": stack(&["s (/r/src/a.mts:30:3)"]) }))];
-        let v = check_with(&config(), &vars, hook, None);
+        run.vars.map.insert("hosttmp".into(), hosttmp.into());
+        let v = run.verify();
         v.captures.iter().find(|c| c.kind == "exec").unwrap().calls[0].target.clone()
     };
     assert_eq!(target("/no-such-hosttmp"), prog);
     assert_eq!(target(&base), format!("{{hosttmp}}{}", &prog[base.len()..]));
 }
 
-/// Called back from a dependency, the site is the tool's annotated frame, not a test's frame, even an annotated one
+/// The site of a dependency's operation is the innermost frame outside the packages: a callback of the tool's that a
+/// package calls back, or the test code that called the package
 #[test]
-fn a_dependency_called_back_is_judged_at_the_tools_annotated_frame() {
-    let mut lint = lint();
-    let ann = |file: &str, line: usize| Annotation {
-        file: file.into(),
-        line,
-        kind: "net".into(),
-        patterns: vec!["*".into()],
-        reason: "r".into(),
-        start: line + 1,
-        end: line + 1,
+fn a_dependency_called_back_is_judged_at_the_innermost_frame_outside_the_packages() {
+    let connect = |frames: &[&str]| {
+        let v = check(vec![rec(json!({ "kind": "net", "op": "connect", "target": "1.2.3.4:443", "stack": stack(frames) }))], None);
+        let row = v.captures.iter().find(|c| c.kind == "net").unwrap().clone();
+        (row.site.unwrap_or_default(), row.pkg.unwrap_or_default(), row.rule.unwrap_or("ok"))
     };
-    lint.annotations.push(ann("/r/test/a.test.mts", 4));
-    let s = stack(&["c (/r/node_modules/undici/x.js:1:1)", "cb (/r/test/a.test.mts:5:1)", "f (/r/src/b.mts:5:1)", "g (/r/src/a.mts:20:5)"]);
-    let v = check_lint(&config(), &vars(), &lint, vec![rec(json!({ "kind": "net", "op": "connect", "target": "1.2.3.4:443", "stack": s }))], None);
-    let row = v.captures.iter().find(|c| c.kind == "net").unwrap();
-    assert_eq!((row.site.as_deref(), row.basis.as_str()), (Some("src/a.mts:20"), "allow.dependencies.undici + annotation src/a.mts:19"));
+    // the tool's callback (c, at a.mts:20) called back by a package
+    assert_eq!(
+        connect(&["x (/r/node_modules/undici/x.js:1:1)", "cb (/r/src/a.mts:20:5)", "y (/r/node_modules/undici/y.js:1:1)", "g (/r/src/b.mts:5:1)"]),
+        ("src/a.mts#c".into(), "undici".into(), "ok")
+    );
+    // a test's callback: the test's operation (allow.tests has no net)
+    assert_eq!(
+        connect(&["x (/r/node_modules/undici/x.js:1:1)", "cb (/r/test/a.test.mts:5:1)", "f (/r/src/b.mts:5:1)", "g (/r/src/a.mts:20:5)"]),
+        ("test/a.test.mts".into(), "".into(), "test-not-allowed")
+    );
 }
 
 /// What strace alone saw in a process with the JS hook is put to the test that was running when the process started
@@ -397,9 +494,9 @@ fn strace_only_operations_name_the_test_the_process_started_in() {
         r#"3  openat(AT_FDCWD</r>, "/tmp-x/hidden", O_WRONLY|O_CREAT, 0666) = 3</tmp-x/hidden>"#,
     ]
     .join("\n");
-    let v = check(&config(), hook, Some(&log));
-    let f = v.findings.iter().find(|f| f.rule == "strace-only").unwrap();
-    assert_eq!(f.tests, ["T-start"]);
+    let v = check(hook, Some(&log));
+    let f = v.findings.iter().find(|f| f.rule == "new").unwrap();
+    assert_eq!((f.site.as_deref(), f.tests.as_slice()), (Some("<runtime>"), ["T-start".to_string()].as_slice()));
 }
 
 /// A process without the hook is put to the hook's record that started it: of the same program, with the same
@@ -408,7 +505,7 @@ fn strace_only_operations_name_the_test_the_process_started_in() {
 fn unhooked_processes_are_put_to_the_call_that_started_them() {
     let s = |line: u32| stack(&[&format!("s (/r/src/a.mts:{line}:3)")]);
     let hook = vec![
-        rec(json!({ "op": "writeFile", "target": "/tmp-x/out/git", "stack": s(10) })),
+        rec(json!({ "op": "writeFile", "target": "/tmp-x/out/git", "stack": stack(&["w (/r/src/a.mts:10:3)"]) })),
         rec(json!({ "kind": "exec", "op": "spawn", "target": "/usr/bin/node", "args": [], "stack": s(32) })),
         rec(json!({ "kind": "exec", "op": "spawn", "target": "/usr/bin/git", "args": ["log"], "stack": s(31) })),
         rec(json!({ "kind": "exec", "op": "spawn", "target": "/usr/bin/git", "args": ["status"], "stack": s(30) })),
@@ -423,10 +520,14 @@ fn unhooked_processes_are_put_to_the_call_that_started_them() {
         r#"3  openat(AT_FDCWD</r>, "/r/.git/b.lock", O_WRONLY|O_CREAT|O_EXCL, 0666) = 3</r/.git/b.lock>"#,
     ]
     .join("\n");
-    let v = check(&config(), hook, Some(&log));
-    let origins: Vec<(&str, Option<&str>)> =
-        v.findings.iter().filter(|f| f.rule == "unhooked-not-allowed").map(|f| (f.targets[0].as_str(), f.origin.as_deref())).collect();
-    assert_eq!(origins, [("{root}/.git/a.lock", Some("src/a.mts:30")), ("{root}/.git/b.lock", Some("src/a.mts:31"))]);
+    let v = check(hook, Some(&log));
+    let origins: Vec<(&str, Option<&str>, Option<&str>)> = v
+        .findings
+        .iter()
+        .filter(|f| f.rule == "new" && f.kind.as_deref() == Some("fs.write"))
+        .map(|f| (f.targets[0].as_str(), f.pkg.as_deref(), f.origin.as_deref()))
+        .collect();
+    assert_eq!(origins, [("{root}/.git/a.lock", Some("git"), Some("src/a.mts:30")), ("{root}/.git/b.lock", Some("git"), Some("src/a.mts:31"))]);
 }
 
 /// The syscalls behind each hook call: the removals inside an rm -r, the parents a recursive mkdir makes, mkdtemp's
@@ -456,8 +557,10 @@ fn strace_syscalls_are_matched_to_the_calls_behind_them() {
         r#"1  openat(AT_FDCWD</r>, "/tmp-x/out/missing", O_WRONLY) = -1 ENOENT (No such file or directory)"#,
     ]
     .join("\n");
-    let v = check(&config(), hook, Some(&log));
-    assert!(v.findings.iter().all(|f| f.rule == "uncovered"), "{:?}", v.findings.iter().map(|f| (f.rule, &f.targets)).collect::<Vec<_>>());
+    let mut run = Run::new(hook, Some(&log));
+    run.snapshot.entries.push(entry("src/a.mts#c", "net", None, "unix:{tmp}/*"));
+    let v = run.verify();
+    assert!(v.findings.iter().all(|f| !f.fail), "{:?}", v.findings.iter().map(line).collect::<Vec<_>>());
     let mut rows: Vec<(&str, usize, usize)> = v.captures.iter().map(|c| (c.ops[0].as_str(), c.count, c.confirmed)).collect();
     rows.sort();
     assert_eq!(rows, [("connect", 1, 1), ("mkdir", 1, 1), ("mkdtemp", 1, 1), ("rm", 1, 1), ("writeFile", 1, 1)]);
@@ -476,14 +579,15 @@ fn strace_a_syscall_goes_to_the_earliest_call() {
         r#"1  mkdir("/tmp-x/out/d/x", 0777) = -1 EEXIST (File exists)"#,
     ]
     .join("\n");
-    let v = check(&config(), hook, Some(&log));
+    let v = check(hook, Some(&log));
     let mut rows: Vec<(&str, usize)> = v.captures.iter().map(|c| (c.ops[0].as_str(), c.confirmed)).collect();
     rows.sort();
     assert_eq!(rows, [("cp", 1), ("mkdir", 0)]);
 }
 
 /// The audit's own files (its logs) are not operations of the tool, whoever writes them; a process without the hook is
-/// put to the call that started it in every row: a write the sandbox denied, a write the policy ignores
+/// put to the call that started it in every row: a write the sandbox denied, a write the policy ignores, a write an
+/// entry explains
 #[test]
 fn own_files_and_the_origin_of_unhooked_processes() {
     let hook = vec![
@@ -499,135 +603,71 @@ fn own_files_and_the_origin_of_unhooked_processes() {
         r#"2  openat(AT_FDCWD</r>, "/dev/null", O_WRONLY) = 3</dev/null>"#,
     ]
     .join("\n");
-    let (config, lint, vars) = (config(), lint(), vars());
-    let mut all = vec![rec(json!({ "kind": "start" }))];
-    all.extend(hook);
-    let v = verify(&VerifyInput {
-        config: &config,
-        lint: &lint,
-        hook: all,
-        strace: Some(parse_strace(&log, ROOT)),
-        vars: &vars,
-        own_paths: vec!["/tmp-x/out/.pawtrail".into()],
-        exit_code: None,
-        coverage: None,
-        missing: vec![],
-        symbolize: None,
-    })
-    .unwrap();
+    let mut run = Run::new(hook.clone(), Some(&log));
+    run.own_paths = vec!["/tmp-x/out/.pawtrail".into()];
+    let v = run.verify();
     let rows: Vec<(String, Option<&str>)> = v.captures.iter().map(|c| (format!("{} {}", c.rule.unwrap_or("ok"), c.basis), c.origin.as_deref())).collect();
     assert_eq!(
         rows,
-        [
-            ("sandbox-denied ".to_string(), Some("src/a.mts:30")),
-            ("ok annotation src/a.mts:29".to_string(), None),
-            ("ok ignore".to_string(), Some("src/a.mts:30"))
-        ]
+        [("sandbox-denied ".to_string(), Some("src/a.mts:30")), ("ok pawtrail.snap".to_string(), None), ("ok ignore".to_string(), Some("src/a.mts:30"))]
     );
     let denied = v.findings.iter().find(|f| f.rule == "sandbox-denied").unwrap();
-    assert_eq!(denied.origin.as_deref(), Some("src/a.mts:30"));
-    // allowed for processes without the hook: still put to the call that started them
-    let mut c = config.clone();
-    c.allow.unhooked = allow("fs.write", &["{home}/**"]);
-    let all = vec![
-        rec(json!({ "kind": "start" })),
-        rec(json!({ "kind": "exec", "op": "spawn", "target": "/usr/bin/git", "args": ["status"], "stack": stack(&["s (/r/src/a.mts:30:3)"]) })),
-    ];
+    assert_eq!((denied.origin.as_deref(), denied.site.as_deref(), denied.pkg.as_deref()), (Some("src/a.mts:30"), Some("src/a.mts#s"), Some("git")));
+    // explained by an entry of the function that started git, through git
     let log = log.replace("= -1 EROFS (Read-only file system)", "= 3</home/u/.gitconfig.lock>");
-    let v = verify(&VerifyInput {
-        config: &c,
-        lint: &lint,
-        hook: all,
-        strace: Some(parse_strace(&log, ROOT)),
-        vars: &vars,
-        own_paths: vec![],
-        exit_code: None,
-        coverage: None,
-        missing: vec![],
-        symbolize: None,
-    })
-    .unwrap();
-    let row = v.captures.iter().find(|c| c.basis == "allow.unhooked").unwrap();
-    assert_eq!(row.origin.as_deref(), Some("src/a.mts:30"));
+    let mut run = Run::new(hook[1..].to_vec(), Some(&log));
+    run.snapshot.entries.push(entry("src/a.mts#s", "fs.write", Some("git"), "{home}/**"));
+    let v = run.verify();
+    let row = v.captures.iter().find(|c| c.kind == "fs.write" && c.basis == "pawtrail.snap").unwrap();
+    assert_eq!((row.origin.as_deref(), row.site.as_deref(), row.pkg.as_deref()), (Some("src/a.mts:30"), Some("src/a.mts#s"), Some("git")));
 }
 
-/// verify with a test run's exit code and coverage
-fn check_run(
-    config: &Config,
-    hook: Vec<HookRecord>,
-    log: Option<&str>,
-    exit_code: Option<i64>,
-    coverage: Option<&[pawtrail::coverage::FileCoverage]>,
-) -> Verified {
-    check_run_lint(&lint(), config, hook, log, exit_code, coverage)
-}
-
-fn check_run_lint(
-    lint: &LintResult,
-    config: &Config,
-    hook: Vec<HookRecord>,
-    log: Option<&str>,
-    exit_code: Option<i64>,
-    coverage: Option<&[pawtrail::coverage::FileCoverage]>,
-) -> Verified {
-    let vars = vars();
-    let mut all = vec![rec(json!({ "kind": "start" }))];
-    all.extend(hook);
-    verify(&VerifyInput {
-        config,
-        lint,
-        hook: all,
-        strace: log.map(|l| parse_strace(l, ROOT)),
-        vars: &vars,
-        own_paths: vec![],
-        exit_code,
-        coverage,
-        missing: vec![],
-        symbolize: None,
-    })
-    .unwrap()
-}
-
-/// Tests that failed are a finding with their exit code; what strace alone saw in a process with the hook is allowed by
-/// allow.runtime and said so (strace only)
+/// Tests that failed are a finding with their exit code; what strace alone saw in a process with the hook is the
+/// runtime's (<runtime>), explained by an entry like the rest
 #[test]
 fn failed_tests_and_the_runtime_seen_by_strace_only() {
-    let v = check_run(&config(), vec![], None, Some(3), None);
+    let mut run = Run::new(vec![], None);
+    run.exit_code = Some(3);
+    let v = run.verify();
     let f: Vec<(&str, bool, Option<&str>)> = v.findings.iter().filter(|f| f.fail).map(|f| (f.rule, f.fail, f.detail.as_deref())).collect();
     assert_eq!(f, [("tests-failed", true, Some("exit code 3"))]);
-    assert!(check_run(&config(), vec![], None, Some(0), None).findings.iter().all(|f| !f.fail));
+    let mut run = Run::new(vec![], None);
+    run.exit_code = Some(0);
+    assert!(run.verify().findings.iter().all(|f| !f.fail));
     let log = [
         r#"1  execve("/usr/bin/node", ["node", "t.mts"], 0x0 /* 3 vars */) = 0"#,
         r#"1  vfork() = 2"#,
         r#"2  execve("/usr/bin/node", ["node", "worker.mjs"], 0x0 /* 3 vars */) = 0"#,
     ]
     .join("\n");
-    let v = check_run(&config(), vec![], Some(&log), None, None);
-    let rows: Vec<(&str, &str)> = v.captures.iter().map(|c| (c.kind.as_str(), c.basis.as_str())).collect();
-    assert_eq!(rows, [("exec", "allow.runtime (strace only)")]);
+    let mut run = Run::new(vec![], Some(&log));
+    run.snapshot.entries.push(entry("<runtime>", "exec", None, "{node}"));
+    let v = run.verify();
+    let rows: Vec<(&str, &str, Option<&str>)> = v.captures.iter().map(|c| (c.kind.as_str(), c.basis.as_str(), c.site.as_deref())).collect();
+    assert_eq!(rows, [("exec", "pawtrail.snap", Some("<runtime>"))]);
 }
 
-/// A floor of any one kind (lines, functions or branches) with no coverage recorded is a failure that says so; an
-/// annotation the hook never saw is "executed but not recorded" when coverage ran its sink's line, else
-/// "never reached" (its sink's line not run, the file never loaded, or no sink of its kind in its lines)
+/// A floor of any one kind (lines, functions or branches) with no coverage recorded is a failure that says so; a sink in
+/// a function with no entry of its kind is "executed but not recorded" when coverage ran its line, else "never reached"
+/// (its line not run, or the file never loaded); a function with an entry, or a new operation, has nothing to report
 #[test]
-fn coverage_floors_without_coverage_and_annotations_by_coverage() {
+fn coverage_floors_without_coverage_and_sinks_without_entries_by_coverage() {
     use pawtrail::coverage::{Counts, FileCoverage};
     for floors in [CoverageMin { branches: Some(50.0), ..Default::default() }, CoverageMin { functions: Some(50.0), ..Default::default() }] {
-        let mut c = config();
-        c.coverage = floors;
-        let v = check_run(&c, vec![], None, None, None);
+        let mut run = Run::new(vec![], None);
+        run.config.coverage = floors;
+        let v = run.verify();
         let f: Vec<&Finding> = v.findings.iter().filter(|f| f.rule == "coverage-missing").collect();
         assert_eq!(f.len(), 1, "{:?}", v.findings);
         assert!(f[0].fail, "a failure");
         assert_eq!(f[0].detail.as_deref(), Some("no coverage was recorded (it is measured for JavaScript and TypeScript sources run by Node)"));
     }
     let file = |uncovered: Vec<usize>, not_loaded: bool| FileCoverage {
-        file: "/r/src/a.mts".into(),
-        lines: 40,
-        covered: 40 - uncovered.len(),
+        file: "/r/src/b.mts".into(),
+        lines: 10,
+        covered: 10 - uncovered.len(),
         uncovered,
-        executable: (1..=40).collect(),
+        executable: (1..=10).collect(),
         not_loaded,
         ignored: vec![],
         problems: vec![],
@@ -635,44 +675,35 @@ fn coverage_floors_without_coverage_and_annotations_by_coverage() {
         branches: Counts { total: 1, covered: 1 },
         missed: vec![],
     };
-    let rules = |cov: FileCoverage| -> Vec<String> {
+    let rules = |cov: FileCoverage, hook: Vec<HookRecord>| -> Vec<String> {
         let cov = [cov];
-        let mut r: Vec<String> = check_run(&config(), vec![], None, Some(0), Some(&cov))
+        let mut run = Run::new(hook, None);
+        run.exit_code = Some(0);
+        run.coverage = Some(&cov);
+        run.snapshot.entries.clear();
+        // sinks in a.mts#w (an entry below) and b.mts#b (none)
+        run.snapshot.entries.push(entry("src/a.mts#w", "fs.write", None, "**"));
+        run.lint.sinks.push(Sink { file: "/r/src/b.mts".into(), line: 5, kind: "fs.write", api: "fs.rmSync".into() });
+        run.verify()
             .findings
             .iter()
-            .map(|f| format!("{} {}", f.rule, f.site.as_deref().unwrap_or("")))
-            .collect();
-        r.sort();
-        r
+            .filter(|f| !f.fail && f.rule != "not-seen")
+            .map(|f| format!("{} {} {}", f.rule, f.site.as_deref().unwrap_or(""), f.at.as_deref().unwrap_or("")))
+            .collect()
     };
-    // the sink at line 10 (fs.write) under the annotation at 9; none under 19 (net) and 29 (exec)
-    assert_eq!(rules(file(vec![], false)), ["executed-unrecorded src/a.mts:9", "uncovered src/a.mts:19", "uncovered src/a.mts:29"]);
-    assert_eq!(rules(file(vec![10], false)), ["uncovered src/a.mts:19", "uncovered src/a.mts:29", "uncovered src/a.mts:9"]);
-    // a sink of another kind on the net annotation's line is not its sink
-    let mut other = lint();
-    other.sinks.push(Sink { file: "/r/src/a.mts".into(), line: 20, kind: "fs.write", api: "fs.rmSync".into() });
-    let cov = [file(vec![], false)];
-    let v = check_run_lint(&other, &config(), vec![], None, Some(0), Some(&cov));
-    assert!(v.findings.iter().any(|f| f.rule == "uncovered" && f.site.as_deref() == Some("src/a.mts:19")), "{:?}", v.findings);
-    assert_eq!(rules(file(vec![], true)), ["uncovered src/a.mts:19", "uncovered src/a.mts:29", "uncovered src/a.mts:9"]);
+    assert_eq!(rules(file(vec![], false), vec![]), ["executed-unrecorded src/b.mts#b src/b.mts:5"]);
+    assert_eq!(rules(file(vec![5], false), vec![]), ["uncovered src/b.mts#b src/b.mts:5"]);
+    assert_eq!(rules(file(vec![], true), vec![]), ["uncovered src/b.mts#b src/b.mts:5"]);
+    // the function made the operation, a new one: not reported as a sink too
+    let w = rec(json!({ "op": "rm", "target": "/tmp-x/x", "stack": stack(&["b (/r/src/b.mts:5:1)"]) }));
+    assert_eq!(rules(file(vec![], false), vec![w]), Vec::<String>::new());
 }
 
-/// A dynamic annotation (eval, a computed require) is never seen at run time: it is reported only when coverage shows
-/// its line did not run
+/// A dynamic sink (eval, a computed require) is never seen at run time: it is reported only when coverage shows its line
+/// did not run
 #[test]
-fn dynamic_annotations_only_by_coverage() {
+fn dynamic_sinks_only_by_coverage() {
     use pawtrail::coverage::{Counts, FileCoverage};
-    let mut lint = lint();
-    lint.sinks.push(Sink { file: "/r/src/a.mts".into(), line: 50, kind: "dynamic", api: "eval".into() });
-    lint.annotations.push(Annotation {
-        file: "/r/src/a.mts".into(),
-        line: 49,
-        kind: "dynamic".into(),
-        patterns: vec!["*".into()],
-        reason: "r".into(),
-        start: 50,
-        end: 50,
-    });
     let file = |uncovered: Vec<usize>| FileCoverage {
         file: "/r/src/a.mts".into(),
         lines: 60,
@@ -686,17 +717,16 @@ fn dynamic_annotations_only_by_coverage() {
         branches: Counts { total: 1, covered: 1 },
         missed: vec![],
     };
-    let at49 = |cov: Option<&[FileCoverage]>| {
-        check_run_lint(&lint, &config(), vec![], None, Some(0), cov)
-            .findings
-            .iter()
-            .filter(|f| f.site.as_deref() == Some("src/a.mts:49"))
-            .map(|f| f.rule)
-            .collect::<Vec<_>>()
+    let at_d = |cov: Option<&[FileCoverage]>| {
+        let mut run = Run::new(vec![], None);
+        run.exit_code = Some(0);
+        run.coverage = cov;
+        run.lint.sinks.push(Sink { file: "/r/src/a.mts".into(), line: 50, kind: "dynamic", api: "eval".into() });
+        run.verify().findings.iter().filter(|f| f.site.as_deref() == Some("src/a.mts#d")).map(|f| f.rule).collect::<Vec<_>>()
     };
-    assert_eq!(at49(None), Vec::<&str>::new(), "without coverage: unknown");
-    assert_eq!(at49(Some(&[file(vec![])])), Vec::<&str>::new(), "its line ran");
-    assert_eq!(at49(Some(&[file(vec![50])])), ["uncovered"]);
+    assert_eq!(at_d(None), Vec::<&str>::new(), "without coverage: unknown");
+    assert_eq!(at_d(Some(&[file(vec![])])), Vec::<&str>::new(), "its line ran");
+    assert_eq!(at_d(Some(&[file(vec![50])])), ["uncovered"]);
 }
 
 /// Each row lists its distinct calls (target, test, arguments) with how often each happened, up to CALLS_LIMIT (the rest
@@ -718,7 +748,7 @@ fn calls_are_counted_by_target_test_and_arguments() {
         hook.push(w(&format!("/tmp-x/out/f{i}"), "t3", json!([])));
     }
     hook.push(w("/tmp-x/out/a", "t4", json!([])));
-    let v = check(&config(), hook, None);
+    let v = check(hook, None);
     assert_eq!(v.captures.len(), 1, "one row: the same site, operation and basis");
     let row = &v.captures[0];
     assert_eq!(row.count, 6 + CALLS_LIMIT);
@@ -741,7 +771,7 @@ fn calls_are_counted_by_target_test_and_arguments() {
     let json = serde_json::to_value(row).unwrap();
     assert_eq!(json["callsOmitted"], 5);
     // (and no callsOmitted when nothing is left out)
-    let v = check(&config(), vec![w("/tmp-x/out/a", "t1", json!([]))], None);
+    let v = check(vec![w("/tmp-x/out/a", "t1", json!([]))], None);
     assert!(serde_json::to_value(&v.captures[0]).unwrap().get("callsOmitted").is_none());
 }
 
@@ -749,27 +779,46 @@ fn calls_are_counted_by_target_test_and_arguments() {
 /// (a home of `/`) shortens nothing
 #[test]
 fn paths_are_shortened_by_whole_components() {
-    let mut vars = vars();
-    for (k, v) in vars.list.iter_mut() {
+    let t = |target: &str| rec(json!({ "op": "writeFile", "target": target, "stack": stack(&["t (/r/test/a.test.mts:1:1)"]) }));
+    let mut run = Run::new(vec![t("/tmp-x"), t("/tmp-x/a"), t("/tmp-xy/b"), t("/tmp/c"), t("/")], None);
+    for (k, v) in run.vars.list.iter_mut() {
         if k == "home" {
             *v = "/".into();
         }
     }
-    let t = |target: &str| rec(json!({ "op": "writeFile", "target": target, "stack": stack(&["t (/r/test/a.test.mts:1:1)"]) }));
-    let v = check_with(&config(), &vars, vec![t("/tmp-x"), t("/tmp-x/a"), t("/tmp-xy/b"), t("/tmp/c"), t("/")], None);
+    let v = run.verify();
     let mut targets: Vec<&str> = v.captures.iter().flat_map(|c| c.calls.iter().map(|c| c.target.as_str())).collect();
     targets.sort();
     assert_eq!(targets, ["/", "/tmp-xy/b", "{hosttmp}/c", "{tmp}", "{tmp}/a"]);
 }
 
+/// A new operation's entry: the target with the variables put back ({node} too, which the reports' targets leave as
+/// they are) and what varies from run to run made `*`, then the tool's own rules
+#[test]
+fn a_new_operations_entry_is_generalized() {
+    let hook = vec![
+        rec(json!({ "op": "mkdtemp", "target": "/tmp-x/out-Ab12Cd", "stack": stack(&["w (/r/src/b.mts:5:1)"]) })),
+        rec(json!({ "kind": "exec", "op": "spawn", "target": "/usr/bin/node", "stack": stack(&["w (/r/src/b.mts:5:1)"]) })),
+        rec(json!({ "kind": "exec", "op": "spawn", "target": "/usr/local/bin/git", "stack": stack(&["w (/r/src/b.mts:5:1)"]) })),
+        rec(json!({ "kind": "net", "op": "connect", "target": "127.0.0.1:45678", "stack": stack(&["w (/r/src/b.mts:5:1)"]) })),
+        rec(json!({ "op": "writeFile", "target": "/home/u/.cache/tool/k-9f", "stack": stack(&["w (/r/src/b.mts:5:1)"]) })),
+    ];
+    let mut run = Run::new(hook, None);
+    run.config.generalize = vec![(regex::Regex::new(r"/\.cache/tool/[^/]+$").unwrap(), "/.cache/tool/*".into())];
+    let v = run.verify();
+    let entries: Vec<String> =
+        v.findings.iter().filter_map(|f| f.entry.as_ref().filter(|_| f.rule == "new")).map(|e| format!("{} {}", e.kind, e.target)).collect();
+    assert_eq!(entries, ["exec git", "exec {node}", "fs.write {home}/.cache/tool/*", "fs.write {tmp}/out-*", "net 127.0.0.1:*"]);
+}
+
 /// A minimum coverage that could not be checked (nothing recorded it) is a failure, not a pass
 #[test]
 fn a_coverage_minimum_without_coverage_fails() {
-    let mut c = config();
-    c.coverage.lines = Some(100.0);
-    let v = check(&c, vec![], None);
+    let mut run = Run::new(vec![], None);
+    run.config.coverage.lines = Some(100.0);
+    let v = run.verify();
     assert!(v.findings.iter().any(|f| f.rule == "coverage-missing" && f.fail), "{:?}", v.findings);
-    let v = check(&config(), vec![], None);
+    let v = check(vec![], None);
     assert!(!v.findings.iter().any(|f| f.rule == "coverage-missing"));
 }
 
@@ -880,18 +929,29 @@ fn run_violations_are_found_with_the_site_and_the_test() {
     assert_eq!(
         got,
         [
-            "outside-pattern src/app.mts:7 saves into a temporary directory",
-            "sandbox-denied src/app.mts:12 does something sneaky", // EROFS: the home directory is read-only
-            "sandbox-denied src/app.mts:15 does something sneaky", // ENETUNREACH: no network
-            "unannotated src/app.mts:12 does something sneaky",
-            "unannotated src/app.mts:15 does something sneaky", // the fetch the lint can't see
-        ]
+            // the snapshot says save writes under only-here/
+            "new src/app.mts#save saves into a temporary directory",
+            // the home directory and the network: not in the snapshot, and the fetch is one the lint can't see
+            "new src/app.mts#sneaky does something sneaky",
+            "new src/app.mts#sneaky does something sneaky",
+            "not-seen src/app.mts#save",
+            "sandbox-denied src/app.mts#sneaky does something sneaky", // EROFS: the home directory is read-only
+            "sandbox-denied src/app.mts#sneaky does something sneaky", // ENETUNREACH: no network
+        ],
+        "{out}"
     );
-    assert!(out.contains("src/app.mts:12: fs.writeFileSync (fs.write) has no pawtrail annotation"), "{out}");
+    let entries: Vec<String> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["rule"] == "new")
+        .map(|f| format!("{} {} {}", f["number"], f["entry"]["kind"].as_str().unwrap(), f["entry"]["target"].as_str().unwrap()))
+        .collect();
+    assert_eq!(entries, ["1 fs.write {tmp}/bad-*/a.txt", "2 fs.write {home}/.pawtrail-fixture-leak", "3 net 192.0.2.1:80"]);
 }
 
-/// UDP: sends and connects are judged by the annotation of the socket's createSocket (the sink the lint sees); a send
-/// outside the network is denied by the sandbox and recorded (sendmsg), connected or not
+/// UDP: sends and connects are judged as operations of the function that made the call; a send outside the network is
+/// denied by the sandbox and recorded (sendmsg), connected or not
 #[test]
 fn run_udp_is_judged_by_where_the_socket_was_created() {
     if !sandbox_ok() {
@@ -917,14 +977,16 @@ fn run_udp_is_judged_by_where_the_socket_was_created() {
     assert_eq!(
         got,
         [
-            "outside-pattern dgram.connect src/app.mts:16 192.0.2.10:9",
-            "outside-pattern dgram.send src/app.mts:6 192.0.2.9:9",
-            "sandbox-denied connect src/app.mts:16 192.0.2.10:9",
-            "sandbox-denied sendmsg src/app.mts:6 192.0.2.9:9",
+            "new  src/app.mts#ping 192.0.2.9:9",
+            "new  src/app.mts#pingConnected 192.0.2.10:9",
+            // (no test pings the local service through a connected socket)
+            "not-seen  src/app.mts#pingConnected 127.0.0.1:*",
+            "sandbox-denied connect src/app.mts#pingConnected 192.0.2.10:9",
+            "sandbox-denied sendmsg src/app.mts#ping 192.0.2.9:9",
         ],
         "{out}"
     );
-    // The local send is allowed by the annotation, once, and strace saw it
+    // The local send is explained by ping's entry, once, and strace saw it
     let local: Vec<(String, u64, u64)> = report["captures"]
         .as_array()
         .unwrap()
@@ -932,7 +994,7 @@ fn run_udp_is_judged_by_where_the_socket_was_created() {
         .filter(|c| c["targets"][0] == "127.0.0.1:9")
         .map(|c| (c["basis"].as_str().unwrap().to_string(), c["count"].as_u64().unwrap(), c["confirmed"].as_u64().unwrap()))
         .collect();
-    assert_eq!(local, [("annotation src/app.mts:5".to_string(), 1, 1)]);
+    assert_eq!(local, [("pawtrail.snap".to_string(), 1, 1)]);
 }
 
 /// A file's metadata: changed through a descriptor opened read-only (fchmod), and its times set (utimes). strace sees
@@ -947,7 +1009,8 @@ fn run_metadata_changes_are_recorded_by_both() {
     let mut got: Vec<String> =
         report["findings"].as_array().unwrap().iter().map(|f| format!("{} {}", f["rule"].as_str().unwrap(), f["site"].as_str().unwrap_or(""))).collect();
     got.sort();
-    assert_eq!(got, ["sandbox-denied src/app.mts:13", "unannotated src/app.mts:13"], "{out}");
+    // touch's entry is for the output; touching Node's binary is new, and denied
+    assert_eq!(got, ["new src/app.mts#touch", "sandbox-denied src/app.mts#touch"], "{out}");
     let fchmod: Vec<(String, u64)> = report["captures"]
         .as_array()
         .unwrap()
@@ -955,7 +1018,7 @@ fn run_metadata_changes_are_recorded_by_both() {
         .filter(|c| c["ops"][0] == "fchmod")
         .map(|c| (c["basis"].as_str().unwrap().to_string(), c["confirmed"].as_u64().unwrap()))
         .collect();
-    assert_eq!(fchmod, [("annotation src/app.mts:6".to_string(), 1)], "the descriptor's path, and strace saw it");
+    assert_eq!(fchmod, [("pawtrail.snap".to_string(), 1)], "the descriptor's path, and strace saw it");
 }
 
 // --- Rust tools: the stacks of strace -k, mapped to source lines ---
@@ -967,10 +1030,10 @@ use pawtrail::symbolize::SourceFrame;
 fn fake_symbols(stack: &[StackEntry]) -> Vec<SourceFrame> {
     let table: &[(u64, &str, i64)] = &[
         (1, "/rustc/abc/library/std/src/fs.rs", 10),
-        (2, "/r/src/a.mts", 10), // an annotated line (fs.write {tmp}/out/**)
-        (3, "/r/src/b.rs", 7),
+        (2, "/r/src/a.mts", 10), // in w (an entry: fs.write {tmp}/out/**)
+        (3, "/r/src/b.rs", 7),   // in b (no entry)
         (4, "/home/u/.cargo/registry/src/index.crates.io-1/ureq-2.9.1/src/lib.rs", 5),
-        (5, "/r/src/a.mts", 30),                 // an annotated line (exec git)
+        (5, "/r/src/a.mts", 30),                 // in s (an entry: exec git)
         (6, "/r/test/t.rs", 3),                  // test code (config.tests is ["test"] here)
         (7, "../../deps/uv/src/unix/fs.c", 369), // the line tables of another program (Node's libuv)
         (8, "/build/node/src/node.cc", 10),
@@ -982,6 +1045,24 @@ fn fake_symbols(stack: &[StackEntry]) -> Vec<SourceFrame> {
         (10, "/r/src/b.rs", 7),
     ];
     stack.iter().flat_map(|e| table.iter().filter(|t| t.0 == e.offset).map(|t| SourceFrame { file: t.1.into(), line: t.2 })).collect()
+}
+
+fn frame(o: u64) -> String {
+    format!(" > /r/target/release/tool(f+0x1) [0x{o:x}]")
+}
+
+/// A Rust tool's run (no process with the JS hook), its findings in lines
+fn rust_run(log: &str) -> Run<'static> {
+    let mut run = Run::new(vec![], Some(log));
+    run.rust = true;
+    run.hooked = false;
+    run
+}
+
+fn rust_rules(name: &str, log: &str) -> Vec<String> {
+    let v = rust_run(log).verify();
+    golden(name, &v);
+    v.findings.iter().map(line).collect()
 }
 
 /// Source lines from outside the audited directory (another program's line tables, like Node's) are not the tool's code:
@@ -997,31 +1078,9 @@ fn source_lines_of_other_programs_are_not_the_tools() {
         " > /usr/bin/node(main+0x1) [0x8]",
     ]
     .join("\n");
-    assert_eq!(
-        rust_rules("rust-other-programs", &log),
-        ["unhooked-not-allowed - -", "uncovered src/a.mts:19 -", "uncovered src/a.mts:29 -", "uncovered src/a.mts:9 -"]
-    );
-}
-
-fn rust_rules(name: &str, log: &str) -> Vec<String> {
-    let lint = lint();
-    let vars = vars();
-    let config = config();
-    let v = verify(&VerifyInput {
-        config: &config,
-        lint: &lint,
-        hook: vec![],
-        strace: Some(parse_strace(log, ROOT)),
-        vars: &vars,
-        own_paths: vec![],
-        exit_code: None,
-        coverage: None,
-        missing: vec![],
-        symbolize: Some(&fake_symbols),
-    })
-    .unwrap();
-    snapshot(name, &v);
-    v.findings.iter().map(|f| format!("{} {} {}", f.rule, f.site.as_deref().unwrap_or("-"), f.pkg.as_deref().unwrap_or("-"))).collect()
+    let r = rust_rules("rust-other-programs", &log);
+    // (the tool is the command itself here: what it started, without a stack, is the command's)
+    assert_eq!(r[..2], ["new #1 <command> via tool exec {node}", "new #2 <command> via node fs.write {home}/x"], "{r:?}");
 }
 
 /// In an optimized build, the line tables can put a call inside a dependency's code inlined at that address. Inlined
@@ -1029,7 +1088,6 @@ fn rust_rules(name: &str, log: &str) -> Vec<String> {
 /// it is the dependency's
 #[test]
 fn rust_inlined_dependency_code_in_a_test_is_the_tests() {
-    let frame = |o: u64| format!(" > /r/target/release/tool(f+0x1) [0x{o:x}]");
     let log = |o: u64| {
         [
             r#"1  execve("/r/target/release/tool", ["tool"], 0x0 /* 3 vars */) = 0"#.to_string(),
@@ -1039,19 +1097,15 @@ fn rust_inlined_dependency_code_in_a_test_is_the_tests() {
         ]
         .join("\n")
     };
-    assert_eq!(
-        rust_rules("rust-inlined-in-a-test", &log(9)),
-        ["uncovered src/a.mts:19 -", "uncovered src/a.mts:29 -", "uncovered src/a.mts:9 -"],
-        "the test's write, allowed by allow.tests"
-    );
-    assert_eq!(rust_rules("rust-inlined-in-the-tool", &log(10))[0], "dependency-not-allowed src/b.rs:7 ureq");
+    let fails = |r: Vec<String>| r.into_iter().filter(|l| !l.starts_with("not-seen")).collect::<Vec<_>>();
+    assert_eq!(fails(rust_rules("rust-inlined-in-a-test", &log(9))), Vec::<String>::new(), "the test's write, allowed by allow.tests");
+    assert_eq!(fails(rust_rules("rust-inlined-in-the-tool", &log(10))), ["new #1 src/b.rs#b via ureq fs.write {tmp}/t"]);
 }
 
 /// Test code in a Rust source file (a #[cfg(test)] module, from the lint): an operation from inside its lines is the
 /// test's; from outside them, or from another file's test code, it is the tool's
 #[test]
 fn rust_test_code_inside_a_source_file() {
-    let frame = |o: u64| format!(" > /r/target/release/tool(f+0x1) [0x{o:x}]");
     let log = [
         r#"1  execve("/r/target/release/tool", ["tool"], 0x0 /* 3 vars */) = 0"#.to_string(),
         r#"1  openat(AT_FDCWD</r>, "/tmp-x/t", O_WRONLY|O_CREAT, 0666) = 3</tmp-x/t>"#.into(),
@@ -1060,62 +1114,23 @@ fn rust_test_code_inside_a_source_file() {
     ]
     .join("\n");
     let run = |test_code: Vec<(String, usize, usize)>| -> Vec<String> {
-        let mut lint = lint();
-        lint.test_code = test_code;
-        let (config, vars) = (config(), vars());
-        let v = verify(&VerifyInput {
-            config: &config,
-            lint: &lint,
-            hook: vec![],
-            strace: Some(parse_strace(&log, ROOT)),
-            vars: &vars,
-            own_paths: vec![],
-            exit_code: None,
-            coverage: None,
-            missing: vec![],
-            symbolize: Some(&fake_symbols),
-        })
-        .unwrap();
-        v.captures.iter().map(|c| format!("{} {}", c.rule.unwrap_or("ok"), c.basis)).collect()
+        let mut run = rust_run(&log);
+        run.lint.test_code = test_code;
+        run.verify().captures.iter().map(|c| format!("{} {} {}", c.rule.unwrap_or("ok"), c.basis, c.site.as_deref().unwrap_or(""))).collect()
     };
-    assert_eq!(run(vec![("/r/src/b.rs".into(), 5, 9)]), ["ok allow.tests"]);
-    assert_eq!(run(vec![("/r/src/b.rs".into(), 8, 9), ("/r/src/other.rs".into(), 1, 100)]), ["unannotated "]);
+    assert_eq!(run(vec![("/r/src/b.rs".into(), 5, 9)]), ["ok allow.tests src/b.rs"]);
+    assert_eq!(run(vec![("/r/src/b.rs".into(), 8, 9), ("/r/src/other.rs".into(), 1, 100)]), ["new  src/b.rs#b"]);
 }
 
-/// A crate the policy allows, called from an annotated line: allowed by both, and outside the annotation's patterns a
-/// failure; a process started with posix_spawn whose own stack strace could not read is judged where its parent started
-/// it (the parent's stack at the spawn)
+/// A crate's operation is explained by an entry of the tool's function that called it, through that crate; a process
+/// started with posix_spawn whose own stack strace could not read is judged where its parent started it (the parent's
+/// stack at the spawn); in a process with the JS hook, the hook decides
 #[test]
-fn rust_allowed_crates_and_processes_started_without_a_stack() {
-    let frame = |o: u64| format!(" > /r/target/release/tool(f+0x1) [0x{o:x}]");
-    let run = |patterns: &[&str], log: &str| -> Vec<String> {
-        let mut config = config();
-        config.allow.dependencies.insert("ureq".into(), allow("net", &["*"]));
-        let mut lint = lint();
-        lint.annotations.push(Annotation {
-            file: "/r/src/b.rs".into(),
-            line: 6,
-            kind: "net".into(),
-            patterns: patterns.iter().map(|p| p.to_string()).collect(),
-            reason: "r".into(),
-            start: 7,
-            end: 7,
-        });
-        let vars = vars();
-        let v = verify(&VerifyInput {
-            config: &config,
-            lint: &lint,
-            hook: vec![],
-            strace: Some(parse_strace(log, ROOT)),
-            vars: &vars,
-            own_paths: vec![],
-            exit_code: None,
-            coverage: None,
-            missing: vec![],
-            symbolize: Some(&fake_symbols),
-        })
-        .unwrap();
-        v.captures.iter().map(|c| format!("{} {} {}", c.kind, c.rule.unwrap_or("ok"), c.basis)).collect()
+fn rust_crates_and_processes_started_without_a_stack() {
+    let run = |entries: Vec<Entry>, log: &str| -> Vec<String> {
+        let mut run = rust_run(log);
+        run.snapshot.entries = entries;
+        run.verify().captures.iter().map(|c| format!("{} {} {}", c.kind, c.rule.unwrap_or("ok"), c.basis)).collect()
     };
     let connect = [
         r#"1  execve("/r/target/release/tool", ["tool"], 0x0 /* 3 vars */) = 0"#.to_string(),
@@ -1124,8 +1139,9 @@ fn rust_allowed_crates_and_processes_started_without_a_stack() {
         frame(3),
     ]
     .join("\n");
-    assert_eq!(run(&["*"], &connect), ["net ok allow.dependencies.ureq + annotation src/b.rs:6"]);
-    assert_eq!(run(&["5.6.7.8:*"], &connect), ["net outside-pattern annotation src/b.rs:6"]);
+    assert_eq!(run(vec![entry("src/b.rs#b", "net", Some("ureq"), "*")], &connect), ["net ok pawtrail.snap"]);
+    assert_eq!(run(vec![entry("src/b.rs#b", "net", Some("ureq"), "5.6.7.8:*")], &connect), ["net new "]);
+    assert_eq!(run(vec![entry("src/b.rs#b", "net", None, "*")], &connect), ["net new "], "not without the crate");
     let spawn = [
         r#"1  execve("/r/target/release/tool", ["tool"], 0x0 /* 3 vars */) = 0"#.to_string(),
         r#"1  rt_sigprocmask(SIG_BLOCK, ~[], [], 8) = 0"#.into(),
@@ -1135,9 +1151,9 @@ fn rust_allowed_crates_and_processes_started_without_a_stack() {
         r#"1  <... clone3 resumed>) = 2"#.into(),
     ]
     .join("\n");
-    assert_eq!(run(&["*"], &spawn), ["exec ok annotation src/a.mts:29"]);
-    // In a process with the JS hook, the hook decides: an operation it did not record is strace-only, even with a stack
-    // that leads to the tool's code (an addon built from the repository)
+    assert_eq!(run(snapshot_of_the_tool().entries, &spawn), ["exec ok pawtrail.snap"]);
+    // In a process with the JS hook, the hook decides: an operation it did not record is the runtime's (seen only by
+    // strace), even with a stack that leads to the tool's code (an addon built from the repository)
     let log = [
         r#"1  execve("/usr/bin/node", ["node", "t.mts"], 0x0 /* 3 vars */) = 0"#.to_string(),
         r#"1  openat(AT_FDCWD</r>, "/tmp-x/b", O_WRONLY|O_CREAT, 0666) = 3</tmp-x/b>"#.into(),
@@ -1145,36 +1161,24 @@ fn rust_allowed_crates_and_processes_started_without_a_stack() {
         frame(3),
     ]
     .join("\n");
-    let (config, lint, vars) = (config(), lint(), vars());
-    let v = verify(&VerifyInput {
-        config: &config,
-        lint: &lint,
-        hook: vec![rec(json!({ "kind": "start" }))],
-        strace: Some(parse_strace(&log, ROOT)),
-        vars: &vars,
-        own_paths: vec![],
-        exit_code: None,
-        coverage: None,
-        missing: vec![],
-        symbolize: Some(&fake_symbols),
-    })
-    .unwrap();
-    assert_eq!(v.findings.iter().filter(|f| f.fail).map(|f| f.rule).collect::<Vec<_>>(), ["strace-only"]);
+    let mut run = rust_run(&log);
+    run.hooked = true;
+    let v = run.verify();
+    assert_eq!(v.findings.iter().filter(|f| f.fail).map(line).collect::<Vec<_>>(), ["new #1 <runtime> fs.write {tmp}/b"]);
 }
 
-/// A Rust tool's operations the sandbox denied carry where they came from (the tool's line, the crate); an ignored
-/// operation confirms no annotation; a process the tool started is put to the tool's own line in the spawn's stack,
-/// not to the standard library's or a crate's frames above it
+/// A Rust tool's operations the sandbox denied carry where they came from (the tool's function, the crate); an ignored
+/// operation explains no entry; a process the tool started is put to the tool's own line in the spawn's stack, not to
+/// the standard library's or a crate's frames above it
 #[test]
 fn rust_denied_ignored_and_spawned() {
-    let frame = |o: u64| format!(" > /r/target/release/tool(f+0x1) [0x{o:x}]");
     let log = [
         r#"1  execve("/r/target/release/tool", ["tool"], 0x0 /* 3 vars */) = 0"#.to_string(),
         // denied, from b.rs:7 through ureq
         r#"1  openat(AT_FDCWD</r>, "/home/u/x", O_WRONLY|O_CREAT, 0666) = -1 EROFS (Read-only file system)"#.into(),
         frame(4),
         frame(3),
-        // ignored (/dev/**), from the annotated line a.mts:10: it confirms nothing
+        // ignored (/dev/**), from w: it explains nothing
         r#"1  openat(AT_FDCWD</r>, "/dev/null", O_WRONLY) = 3</dev/null>"#.into(),
         frame(1),
         frame(2),
@@ -1189,44 +1193,64 @@ fn rust_denied_ignored_and_spawned() {
         r#"2  openat(AT_FDCWD</r>, "/r/.git/index.lock", O_WRONLY|O_CREAT|O_EXCL, 0666) = 3</r/.git/index.lock>"#.into(),
     ]
     .join("\n");
-    let (config, lint, vars) = (config(), lint(), vars());
-    let v = verify(&VerifyInput {
-        config: &config,
-        lint: &lint,
-        hook: vec![],
-        strace: Some(parse_strace(&log, ROOT)),
-        vars: &vars,
-        own_paths: vec![],
-        exit_code: None,
-        coverage: None,
-        missing: vec![],
-        symbolize: Some(&fake_symbols),
-    })
-    .unwrap();
+    let v = rust_run(&log).verify();
     let denied = v.captures.iter().find(|c| c.rule == Some("sandbox-denied")).unwrap();
-    assert_eq!((denied.site.as_deref(), denied.pkg.as_deref()), (Some("src/b.rs:7"), Some("ureq")));
+    assert_eq!((denied.site.as_deref(), denied.pkg.as_deref(), denied.at.as_deref()), (Some("src/b.rs#b"), Some("ureq"), Some("src/b.rs:7")));
     // the finding too, in the reports' failures
     let denied = v.findings.iter().find(|f| f.rule == "sandbox-denied").unwrap();
-    assert_eq!((denied.site.as_deref(), denied.pkg.as_deref()), (Some("src/b.rs:7"), Some("ureq")));
-    let unhooked = v.findings.iter().find(|f| f.rule == "unhooked-not-allowed").unwrap();
-    assert_eq!(unhooked.origin.as_deref(), Some("src/a.mts:30"));
-    assert!(v.findings.iter().any(|f| f.rule == "uncovered" && f.site.as_deref() == Some("src/a.mts:9")), "the ignored write confirms nothing");
+    assert_eq!((denied.site.as_deref(), denied.pkg.as_deref()), (Some("src/b.rs#b"), Some("ureq")));
+    let git = v.findings.iter().find(|f| f.rule == "new" && f.kind.as_deref() == Some("fs.write")).unwrap();
+    assert_eq!((git.site.as_deref(), git.pkg.as_deref(), git.origin.as_deref()), (Some("src/a.mts#s"), Some("git"), Some("src/a.mts:30")));
+    assert!(v.findings.iter().any(|f| f.rule == "not-seen" && f.site.as_deref() == Some("src/a.mts#w")), "the ignored write explains nothing");
+}
+
+/// A process without the hook that no code of the tool started directly is put to the code that started the process
+/// that started it, up the tree (a test starts bwrap, bwrap starts the process that makes the mount points), with the
+/// program that made the syscall, as it was then, in `via`
+#[test]
+fn processes_are_put_to_the_code_that_started_them_up_the_tree() {
+    let log = |starter: u64| {
+        [
+            r#"1  execve("/r/target/release/tool", ["tool"], 0x0 /* 3 vars */) = 0"#.to_string(),
+            r#"1  rt_sigprocmask(SIG_BLOCK, ~[], [], 8) = 0"#.into(),
+            frame(starter),
+            r#"1  clone3({flags=CLONE_VM|CLONE_VFORK, exit_signal=SIGCHLD, stack=0x1, stack_size=0x9000}, 88) = 2"#.into(),
+            r#"2  execve("/usr/bin/bwrap", ["bwrap", "true"], 0x0 /* 3 vars */) = 0"#.into(),
+            r#"2  clone(child_stack=NULL, flags=SIGCHLD) = 3"#.into(),
+            r#"3  mkdir("/tmp/newroot", 0755) = 0"#.into(),
+            r#"3  execve("/usr/bin/true", ["true"], 0x0 /* 3 vars */) = 0"#.into(),
+        ]
+        .join("\n")
+    };
+    let run = |starter: u64| -> Vec<String> {
+        let mut run = rust_run(&log(starter));
+        run.snapshot.entries.clear();
+        run.verify()
+            .captures
+            .iter()
+            .filter(|c| c.kind == "fs.write")
+            .map(|c| format!("{} {} via {}", c.rule.unwrap_or("ok"), c.site.as_deref().unwrap_or(""), c.pkg.as_deref().unwrap_or("-")))
+            .collect()
+    };
+    // started by a test: the test's (allow.tests here has {tmp} only)
+    assert_eq!(run(6), ["test-not-allowed test/t.rs via -"]);
+    // started by the tool's s: the tool's, through bwrap (the process ran bwrap when it made the directory, true after)
+    assert_eq!(run(5), ["new src/a.mts#s via bwrap"]);
 }
 
 #[test]
 fn rust_stacks_decide_like_the_js_hook() {
-    let frame = |o: u64| format!(" > /r/target/release/tool(f+0x1) [0x{o:x}]");
     let log = [
         r#"1  execve("/r/target/release/tool", ["tool"], 0x0 /* 3 vars */) = 0"#.to_string(),
-        // annotated, inside the pattern
+        // explained by w's entry
         r#"1  openat(AT_FDCWD</r>, "/tmp-x/out/a", O_WRONLY|O_CREAT, 0666) = 3</tmp-x/out/a>"#.into(),
         frame(1),
         frame(2),
-        // not annotated
+        // from b, which has no entry
         r#"1  openat(AT_FDCWD</r>, "/tmp-x/b", O_WRONLY|O_CREAT, 0666) = 3</tmp-x/b>"#.into(),
         frame(1),
         frame(3),
-        // a crate that is not allowed, called from b.rs
+        // a crate called from b
         r#"1  connect(5<socket:[1]>, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("1.2.3.4")}, 16) = 0"#.into(),
         frame(4),
         frame(3),
@@ -1243,22 +1267,24 @@ fn rust_stacks_decide_like_the_js_hook() {
         r#"1  <... clone3 resumed>) = 2"#.into(),
         " > /usr/lib/x86_64-linux-gnu/libc.so.6(__clone+0x23d) [0x129ebd]".into(),
         " > unexpected_backtracing_error [0x1000]".into(),
-        // a process without line tables (or not Rust): the unhooked rules, with the code that started it
+        // a process without line tables (or not Rust): put to the code that started it, through the program
         r#"2  openat(AT_FDCWD</r>, "/r/.git/index.lock", O_WRONLY|O_CREAT|O_EXCL, 0666) = 3</r/.git/index.lock>"#.into(),
         " > /usr/bin/git(main+0x1) [0x99]".into(),
     ]
     .join("\n");
     assert_eq!(
         rust_rules("rust-stacks", &log),
-        ["unannotated src/b.rs:7 -", "dependency-not-allowed src/b.rs:7 ureq", "unhooked-not-allowed - -", "uncovered src/a.mts:19 -",]
+        [
+            "new #1 src/a.mts#s via git fs.write {root}/.git/index.lock <- src/a.mts:30",
+            "new #2 src/b.rs#b fs.write {tmp}/b",
+            "new #3 src/b.rs#b via ureq net 1.2.3.4:443",
+            "not-seen #4 src/a.mts#c via undici",
+        ]
     );
 }
 
 #[test]
 fn a_stack_strace_could_not_follow_is_counted() {
-    let lint = lint();
-    let vars = vars();
-    let config = config();
     let log = [
         r#"1  execve("/r/target/release/tool", ["tool"], 0x0 /* 3 vars */) = 0"#,
         r#"1  openat(AT_FDCWD</r>, "/tmp-x/out/a", O_WRONLY|O_CREAT, 0666) = 3</tmp-x/out/a>"#,
@@ -1267,24 +1293,11 @@ fn a_stack_strace_could_not_follow_is_counted() {
         " > unexpected_backtracing_error [0xb000007ffeed9020]",
     ]
     .join("\n");
-    let strace = parse_strace(&log, ROOT);
-    assert!(strace.events[0].stack_cut);
-    let v = verify(&VerifyInput {
-        config: &config,
-        lint: &lint,
-        hook: vec![],
-        strace: Some(strace),
-        vars: &vars,
-        own_paths: vec![],
-        exit_code: None,
-        coverage: None,
-        missing: vec![],
-        symbolize: Some(&fake_symbols),
-    })
-    .unwrap();
+    assert!(parse_strace(&log, ROOT).events[0].stack_cut);
+    let v = rust_run(&log).verify();
     assert_eq!(v.summary.cut_stacks, 1);
-    snapshot("rust-cut-stack", &v);
-    let md = pawtrail::report::markdown(&v.findings, &v.summary, &v.captures, None, None, ROOT, pawtrail::lang::Lang::En);
+    golden("rust-cut-stack", &v);
+    let md = pawtrail::report::markdown(&v.findings, &v.summary, &v.captures, &v.entries, None, None, ROOT, pawtrail::lang::Lang::En);
     assert!(md.contains("force-frame-pointers"), "{md}");
 }
 
@@ -1296,7 +1309,7 @@ fn every_capture_says_what_allowed_it() {
     let own = |line: u32| stack(&[&format!("w (/r/src/a.mts:{line}:3)")]);
     let runtime = stack(&["x (node:internal/x:1:1)"]);
     let hook = vec![
-        // allowed by the annotation at line 9
+        // explained by w's entry
         rec(json!({ "op": "writeFile", "target": "/tmp-x/out/a", "stack": own(10) })),
         // ignored by the policy
         rec(json!({ "op": "writeFile", "target": "/dev/null", "stack": own(40) })),
@@ -1305,56 +1318,30 @@ fn every_capture_says_what_allowed_it() {
         // runtime frames only, below an earlier write: its follow-up
         rec(json!({ "op": "mkdir", "target": "/tmp-x/out/d", "stack": own(10) })),
         rec(json!({ "op": "unlink", "target": "/tmp-x/out/d/x", "stack": runtime })),
-        // runtime frames only, allowed by allow.runtime
+        // runtime frames only: the runtime's, explained by an entry of <runtime>
         rec(json!({ "kind": "exec", "op": "spawn", "target": "/usr/bin/node", "stack": runtime })),
-        // an allowed dependency, called from an annotated line
+        // a dependency, called from c
         rec(
             json!({ "kind": "net", "op": "connect", "target": "5.6.7.8:443", "stack": stack(&["c (/r/node_modules/undici/x.js:1:1)", "f (/r/src/a.mts:20:5)"]) }),
         ),
         // the test code
         rec(json!({ "op": "writeFile", "target": "/tmp-x/t", "stack": stack(&["t (/r/test/a.test.mts:3:1)"]) })),
     ];
-    let v = check(&config(), hook, None);
-    snapshot("every-basis", &v);
+    let mut run = Run::new(hook, None);
+    run.snapshot.entries.push(entry("<runtime>", "exec", None, "{node}"));
+    let v = run.verify();
+    golden("every-basis", &v);
     assert!(!v.findings.iter().any(|f| f.fail), "{:?}", v.findings);
     let mut bases: Vec<&str> = v.captures.iter().map(|c| c.basis.as_str()).collect();
     bases.sort();
     bases.dedup();
     assert_eq!(
         bases,
-        [
-            "a connection inside fetch (judged by that call)",
-            "allow.dependencies.undici + annotation src/a.mts:19",
-            "allow.runtime",
-            "allow.tests",
-            "annotation src/a.mts:9",
-            "follow-up of an earlier operation (rm -r, ...)",
-            "ignore",
-        ]
+        ["a connection inside fetch (judged by that call)", "allow.tests", "follow-up of an earlier operation (rm -r, ...)", "ignore", "pawtrail.snap"]
     );
-    let ja: Vec<String> = [
-        "a connection inside fetch (judged by that call)",
-        "allow.dependencies.undici + annotation src/a.mts:19",
-        "annotation src/a.mts:9",
-        "follow-up of an earlier operation (rm -r, ...)",
-        "allow.runtime (strace only)",
-        "allow.tests",
-    ]
-    .iter()
-    .map(|b| basis_text(b, Lang::Ja))
-    .collect();
-    assert_eq!(
-        ja,
-        [
-            "fetch の中の接続(fetch の呼び出しで判定)",
-            "allow.dependencies.undici + 注釈 src/a.mts:19",
-            "注釈 src/a.mts:9",
-            "前の操作の続き(rm -r など)",
-            "allow.runtime(strace のみ)",
-            "allow.tests",
-        ]
-    );
-    assert_eq!(basis_text("annotation src/a.mts:9", Lang::En), "annotation src/a.mts:9");
+    let ja: Vec<String> = bases.iter().map(|b| basis_text(b, Lang::Ja)).collect();
+    assert_eq!(ja, ["fetch の中の接続(fetch の呼び出しで判定)", "allow.tests", "前の操作の続き(rm -r など)", "ignore", "pawtrail.snap"]);
+    assert_eq!(basis_text("pawtrail.snap", Lang::En), "pawtrail.snap");
 }
 
 /// The coverage floors (lines, functions, branches) and malformed exclusions are failures; a coverage above them is not
@@ -1375,22 +1362,11 @@ fn coverage_below_the_floors_and_malformed_exclusions_fail() {
         missed: vec![],
     };
     let run = |lines: f64, functions: f64, branches: f64, cov: &[FileCoverage]| -> Vec<String> {
-        let mut c = config();
-        c.coverage = CoverageMin { lines: Some(lines), functions: Some(functions), branches: Some(branches) };
-        let (lint, vars) = (lint(), vars());
-        let v = verify(&VerifyInput {
-            config: &c,
-            lint: &lint,
-            hook: vec![rec(json!({ "kind": "start" }))],
-            strace: None,
-            vars: &vars,
-            own_paths: vec![],
-            exit_code: Some(0),
-            coverage: Some(cov),
-            missing: vec![],
-            symbolize: None,
-        })
-        .unwrap();
+        let mut run = Run::new(vec![], None);
+        run.config.coverage = CoverageMin { lines: Some(lines), functions: Some(functions), branches: Some(branches) };
+        run.exit_code = Some(0);
+        run.coverage = Some(cov);
+        let v = run.verify();
         v.findings
             .iter()
             .filter(|f| f.fail)
@@ -1409,21 +1385,11 @@ fn coverage_below_the_floors_and_malformed_exclusions_fail() {
 /// Two missing records are two findings, each with what is missing
 #[test]
 fn each_missing_record_is_a_finding_of_its_own() {
-    let (c, lint, vars) = (config(), lint(), vars());
-    let v = verify(&VerifyInput {
-        config: &c,
-        lint: &lint,
-        hook: vec![],
-        strace: None,
-        vars: &vars,
-        own_paths: vec![],
-        exit_code: None,
-        coverage: None,
-        missing: vec!["exit-code: missing".into(), "strace.log: missing".into()],
-        symbolize: None,
-    })
-    .unwrap();
-    snapshot("records-missing", &v);
+    let mut run = Run::new(vec![], None);
+    run.hooked = false;
+    run.missing = vec!["exit-code: missing".into(), "strace.log: missing".into()];
+    let v = run.verify();
+    golden("records-missing", &v);
     let missing: Vec<&str> = v.findings.iter().filter(|f| f.rule == "records-missing").filter_map(|f| f.detail.as_deref()).collect();
     assert_eq!(missing, ["exit-code: missing", "strace.log: missing"]);
 }

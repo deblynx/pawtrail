@@ -1,68 +1,55 @@
 {
   "findings": [
     {
-      "rule": "uncovered",
+      "rule": "not-seen",
       "fail": false,
+      "number": 1,
       "kind": "exec",
-      "targets": [],
-      "site": "src/a.mts:29",
+      "targets": [
+        "git"
+      ],
+      "site": "src/a.mts#s",
+      "entry": {
+        "site": "src/a.mts#s",
+        "kind": "exec",
+        "target": "git",
+        "reason": "r"
+      },
       "tests": [],
       "count": 1,
-      "detail": "git"
+      "detail": "r"
     }
   ],
   "captures": [
     {
       "source": "js",
-      "basis": "annotation src/a.mts:9",
-      "kind": "fs.write",
-      "site": "src/a.mts:10",
+      "basis": "pawtrail.snap",
+      "kind": "exec",
+      "site": "<runtime>",
       "ok": true,
       "ops": [
-        "writeFile"
+        "spawn"
       ],
       "targets": [
-        "{tmp}/out/a"
+        "/usr/bin/node"
       ],
       "tests": [],
       "count": 1,
       "confirmed": 0,
       "calls": [
         {
-          "target": "{tmp}/out/a",
-          "params": "writeFile()",
+          "target": "/usr/bin/node",
+          "params": "spawn()",
           "count": 1
         }
       ]
     },
     {
       "source": "js",
-      "basis": "annotation src/a.mts:9",
-      "kind": "fs.write",
-      "site": "src/a.mts:10",
-      "ok": true,
-      "ops": [
-        "mkdir"
-      ],
-      "targets": [
-        "{tmp}/out/d"
-      ],
-      "tests": [],
-      "count": 1,
-      "confirmed": 0,
-      "calls": [
-        {
-          "target": "{tmp}/out/d",
-          "params": "mkdir()",
-          "count": 1
-        }
-      ]
-    },
-    {
-      "source": "js",
-      "basis": "allow.dependencies.undici + annotation src/a.mts:19",
+      "basis": "pawtrail.snap",
       "kind": "net",
-      "site": "src/a.mts:20",
+      "site": "src/a.mts#c",
+      "at": "src/a.mts:20",
       "pkg": "undici",
       "ok": true,
       "ops": [
@@ -84,9 +71,58 @@
     },
     {
       "source": "js",
+      "basis": "pawtrail.snap",
+      "kind": "fs.write",
+      "site": "src/a.mts#w",
+      "at": "src/a.mts:10",
+      "ok": true,
+      "ops": [
+        "writeFile"
+      ],
+      "targets": [
+        "{tmp}/out/a"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "{tmp}/out/a",
+          "params": "writeFile()",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "source": "js",
+      "basis": "pawtrail.snap",
+      "kind": "fs.write",
+      "site": "src/a.mts#w",
+      "at": "src/a.mts:10",
+      "ok": true,
+      "ops": [
+        "mkdir"
+      ],
+      "targets": [
+        "{tmp}/out/d"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "{tmp}/out/d",
+          "params": "mkdir()",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "source": "js",
       "basis": "allow.tests",
       "kind": "fs.write",
       "site": "test/a.test.mts",
+      "at": "test/a.test.mts:3",
       "ok": true,
       "ops": [
         "writeFile"
@@ -109,7 +145,8 @@
       "source": "js",
       "basis": "a connection inside fetch (judged by that call)",
       "kind": "net",
-      "site": "src/a.mts:20",
+      "site": "src/a.mts#c",
+      "at": "src/a.mts:20",
       "ok": true,
       "ops": [
         "connect"
@@ -130,30 +167,9 @@
     },
     {
       "source": "js",
-      "basis": "allow.runtime",
-      "kind": "exec",
-      "ok": true,
-      "ops": [
-        "spawn"
-      ],
-      "targets": [
-        "/usr/bin/node"
-      ],
-      "tests": [],
-      "count": 1,
-      "confirmed": 0,
-      "calls": [
-        {
-          "target": "/usr/bin/node",
-          "params": "spawn()",
-          "count": 1
-        }
-      ]
-    },
-    {
-      "source": "js",
       "basis": "follow-up of an earlier operation (rm -r, ...)",
       "kind": "fs.write",
+      "site": "<runtime>",
       "ok": true,
       "ops": [
         "unlink"
@@ -176,7 +192,8 @@
       "source": "js",
       "basis": "ignore",
       "kind": "fs.write",
-      "site": "src/a.mts:40",
+      "site": "src/a.mts#<module>",
+      "at": "src/a.mts:40",
       "ok": true,
       "ops": [
         "writeFile"
@@ -202,7 +219,38 @@
     "processes": 0,
     "hookedProcesses": 1,
     "sinks": 1,
-    "annotations": 3,
-    "covered": 2
-  }
+    "entries": 4,
+    "entriesSeen": 3
+  },
+  "entries": [
+    {
+      "site": "src/a.mts#w",
+      "kind": "fs.write",
+      "target": "{tmp}/out/**",
+      "reason": "r",
+      "count": 2
+    },
+    {
+      "site": "src/a.mts#c",
+      "kind": "net",
+      "via": "undici",
+      "target": "*",
+      "reason": "r",
+      "count": 1
+    },
+    {
+      "site": "src/a.mts#s",
+      "kind": "exec",
+      "target": "git",
+      "reason": "r",
+      "count": 0
+    },
+    {
+      "site": "<runtime>",
+      "kind": "exec",
+      "target": "{node}",
+      "reason": "r",
+      "count": 1
+    }
+  ]
 }

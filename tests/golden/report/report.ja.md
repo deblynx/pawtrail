@@ -3,29 +3,46 @@
 **失敗: 9 件**
 
 - 記録: JS フック 9 件、strace 4 件(プロセス 2、うち JS フックあり 1)
-- sink 1 か所、実行時に確かめられる注釈 3 件のうち、テストで通ったもの 2 件
+- スナップショット: 項目 3 件、うちこの実行で現れたもの 1 件。sink 3 か所
 - 行カバレッジ(全プロセス): 75.0%(30 / 40 行)
 - 関数: 62.5%(5 / 8)、分岐: 60.0%(6 / 10)
 
-## 失敗
+## スナップショットとの違い
 
-| 判定 | 種類 | 操作 | 宛先 | 発生箇所 | パッケージ | プロセス | テスト | 回数 |
+新しい操作(失敗: pawtrail.snap のどの項目でも説明されない): 7 件
+
+| # | 場所 | 種類 | 経由 | 項目の対象 | 宛先(例) | テスト(例) | 回数 |
+|---|---|---|---|---|---|---|---|
+| 1 | `<runtime>` | fs.write |  | `/elsewhere` | /elsewhere |  | 1 |
+| 2 | `<runtime>`(strace にだけ出た: JS フックの迂回) | fs.write |  | `{tmp}/hidden` | {tmp}/hidden |  | 1 |
+| 3 | `src/a.mts#s` (src/a.mts:30) | fs.write | git | `{root}/.git/index.lock` | {root}/.git/index.lock |  | 1 |
+| 4 | `src/a.mts#w` (src/a.mts:10) | fs.write |  | `{tmp}/elsewhere` | {tmp}/elsewhere | t1 | 1 |
+| 5 | `src/b.mts#b` (src/b.mts:5) | fs.write |  | `{tmp}/out/a` | {tmp}/out/a |  | 1 |
+| 6 | `src/b.mts#b` (src/b.mts:6) | net |  |  |  |  | 1 |
+| 7 | `src/c.mts#go` (src/c.mts:1) | net | evil | `1.2.3.4:443` | 1.2.3.4:443 |  | 1 |
+
+現れなかった項目(報告のみ: テストがそこを通らなかっただけかもしれない): 2 件
+
+| # | 場所 | 種類 | 経由 | 対象 | 理由 |
+|---|---|---|---|---|---|
+| 8 | `src/a.mts#c` | net | undici | `*` | r |
+| 9 | `src/a.mts#w` | fs.write |  | `{tmp}/out/**` | r |
+
+端末で番号を指定して承認します: `pawtrail accept <n>…`(`--as <パターン>` で対象を広げ、`--reason <文>` で理由を残す)。現れなかった項目は `pawtrail prune <n>…` で消します。そのあと pawtrail.snap をコミットします。
+
+## ほかの失敗
+
+| 判定 | 種類 | 操作 | 宛先 | 発生箇所 | 経由 | プロセス | テスト | 回数 |
 |---|---|---|---|---|---|---|---|---|
-| 注釈の無い場所から発生 | fs.write | writeFile | {tmp}/out/a | src/b.mts:5 |  |  |  | 1 |
-| 注釈の無い場所から発生 | net | connect |  | src/b.mts:6 |  |  |  | 1 |
-| 宛先が注釈のパターン外 | fs.write | writeFile | {tmp}/elsewhere | src/a.mts:10 |  |  | t1 | 1 |
-| テストコードからの操作が allow.tests の外 | fs.write | writeFile | {home}/x | test/a.test.mts:3 |  |  |  | 1 |
-| 依存パッケージがポリシー外の操作をした | net | connect | 1.2.3.4:443 | src/c.mts:1 | evil |  |  | 1 |
-| ランタイム内部からの操作が allow.runtime の外 | fs.write | unlink | /elsewhere |  |  |  |  | 1 |
-| strace にだけ出る操作(JS フックの迂回) | fs.write | openat | {tmp}/hidden |  |  | node t.mts |  | 1 |
-| JS フックの無いプロセスの操作が allow.unhooked の外 | fs.write | openat | {root}/.git/index.lock | 起動元 src/a.mts:30 |  | git status |  | 1 |
-| サンドボックスが拒否した試み (EROFS) | fs.write | openat | {home}/.x |  |  | node t.mts |  | 1 |
+| テストコードからの操作が allow.tests の外 | fs.write | writeFile | {home}/x | test/a.test.mts |  |  |  | 1 |
+| サンドボックスが拒否した試み (EROFS) | fs.write | openat | {home}/.x | <runtime> |  | node t.mts |  | 1 |
 
-## 報告: 記録で確かめられなかった注釈
+## 報告: 項目の無い関数の sink
 
-| 注釈 | 種類 | パターン | 状態 |
+| 場所 | 種類 | API | 状態 |
 |---|---|---|---|
-| src/a.mts:19 | net | * | テストで一度も通らなかった sink |
+| src/a.mts#d (src/a.mts:50) | dynamic | eval | 項目の無い関数の sink で、テストで一度も通らなかったもの |
+| src/b.mts#b (src/b.mts:4) | exec | child_process.spawn | 項目の無い関数の sink で、テストで一度も通らなかったもの |
 
 ## カバレッジ
 
@@ -33,7 +50,7 @@
 
 | ファイル | 行 | 関数 | 分岐 | sink | 通らなかった行 | 除外した行 |
 |---|---|---|---|---|---|---|
-| src/a.mts | 75.0% | 62.5% | 60.0% | 0 / 1 | 2-4, 9, 20-23, 30-31 | 4 |
+| src/a.mts | 75.0% | 62.5% | 60.0% | **1** / 2(50 行) | 2-4, 9, 20-23, 30-31, 50 | 4 |
 | src/whole.mts | 100.0% | 62.5% | 60.0% |  |  |  |
 | src/lines.mts | 97.5% | 62.5% | 60.0% |  | 7 |  |
 
@@ -57,31 +74,39 @@
 | 高 | src/a.mts:14 | 14-15 | another OS | 外部操作を含む |
 | 要確認 | src/a.mts:17 | 17 | slow | ループ |
 
+## スナップショット(項目 3 件)
+
+| 場所 | 種類 | 経由 | 対象 | 理由 | 回数 |
+|---|---|---|---|---|---|
+| `src/a.mts#w` | fs.write |  | `{tmp}/out/**` | r | 0 |
+| `src/a.mts#c` | net | undici | `*` | r | 0 |
+| `src/a.mts#s` | exec |  | `git` | r | 1 |
+
 ## 全キャプチャ一覧
 
-記録した外部操作 12 件です(許可されたものを含む)。「根拠」はその操作を通した注釈・設定、「strace」は JS の呼び出しの裏の syscall を strace でも確認できた件数です。
+記録した外部操作 12 件です(許可されたものを含む)。「根拠」はその操作を通したもの(pawtrail.snap はスナップショットの項目)、「strace」は JS の呼び出しの裏の syscall を strace でも確認できた件数です。
 
 ### ツール本体(11 行)
 
-| 判定 | 根拠 | 記録 | 種類 | 操作 | 宛先(例) | 発生箇所 | パッケージ | プロセス | テスト(例) | 回数 | strace |
+| 判定 | 根拠 | 記録 | 種類 | 操作 | 宛先(例) | 発生箇所 | 経由 | プロセス | テスト(例) | 回数 | strace |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| **失敗**: ランタイム内部からの操作が allow.runtime の外 |  | JS | fs.write | unlink | /elsewhere |  |  |  |  | 1 | 0 |
-| **失敗**: JS フックの無いプロセスの操作が allow.unhooked の外 |  | strace | fs.write | openat | {root}/.git/index.lock | 起動元 src/a.mts:30 |  | git status |  | 1 |  |
-| **失敗**: strace にだけ出る操作(JS フックの迂回) |  | strace | fs.write | openat | {tmp}/hidden |  |  | node t.mts |  | 1 |  |
-| **失敗**: サンドボックスが拒否した試み |  | strace | fs.write | openat | {home}/.x |  |  | node t.mts |  | 1 |  |
-| **失敗**: 注釈の無い場所から発生 |  | JS | fs.write | writeFile | {tmp}/out/a | src/b.mts:5 |  |  |  | 1 | 0 |
-| **失敗**: 注釈の無い場所から発生 |  | JS | net | connect |  | src/b.mts:6 |  |  |  | 1 | 0 |
-| **失敗**: 依存パッケージがポリシー外の操作をした |  | JS | net | connect | 1.2.3.4:443 | src/c.mts:1 | evil |  |  | 1 | 0 |
-| **失敗**: テストコードからの操作が allow.tests の外 |  | JS | fs.write | writeFile | {home}/x | test/a.test.mts:3 |  |  |  | 1 | 0 |
-| **失敗**: 宛先が注釈のパターン外 | 注釈 src/a.mts:9 | JS | fs.write | writeFile | {tmp}/elsewhere | src/a.mts:10 |  |  | t1 | 1 | 0 |
-| 許可 | 注釈 src/a.mts:29 | JS | exec | spawn | /usr/bin/git | src/a.mts:30 |  |  |  | 1 | 1 |
-| 許可 | ignore | JS | fs.write | writeFile | /dev/null | src/a.mts:40 |  |  |  | 1 | 0 |
+| **失敗**: 新しい操作(スナップショットのどの項目でも説明されない) |  | JS | fs.write | unlink | /elsewhere | <runtime> |  |  |  | 1 | 0 |
+| **失敗**: 新しい操作(スナップショットのどの項目でも説明されない) |  | strace | fs.write | openat | {tmp}/hidden | <runtime> |  | node t.mts |  | 1 |  |
+| **失敗**: サンドボックスが拒否した試み |  | strace | fs.write | openat | {home}/.x | <runtime> |  | node t.mts |  | 1 |  |
+| **失敗**: 新しい操作(スナップショットのどの項目でも説明されない) |  | strace | fs.write | openat | {root}/.git/index.lock | src/a.mts#s | git | git status |  | 1 |  |
+| **失敗**: 新しい操作(スナップショットのどの項目でも説明されない) |  | JS | fs.write | writeFile | {tmp}/elsewhere | src/a.mts#w |  |  | t1 | 1 | 0 |
+| **失敗**: 新しい操作(スナップショットのどの項目でも説明されない) |  | JS | fs.write | writeFile | {tmp}/out/a | src/b.mts#b |  |  |  | 1 | 0 |
+| **失敗**: 新しい操作(スナップショットのどの項目でも説明されない) |  | JS | net | connect |  | src/b.mts#b |  |  |  | 1 | 0 |
+| **失敗**: 新しい操作(スナップショットのどの項目でも説明されない) |  | JS | net | connect | 1.2.3.4:443 | src/c.mts#go | evil |  |  | 1 | 0 |
+| **失敗**: テストコードからの操作が allow.tests の外 |  | JS | fs.write | writeFile | {home}/x | test/a.test.mts |  |  |  | 1 | 0 |
+| 許可 | pawtrail.snap | JS | exec | spawn | /usr/bin/git | src/a.mts#s |  |  |  | 1 | 1 |
+| 許可 | ignore | JS | fs.write | writeFile | /dev/null | src/a.mts#<module> |  |  |  | 1 | 0 |
 
 ### テストコード(allow.tests、ファイルごと、1 行)
 
 <details><summary>開く</summary>
 
-| 判定 | 根拠 | 記録 | 種類 | 操作 | 宛先(例) | 発生箇所 | パッケージ | プロセス | テスト(例) | 回数 | strace |
+| 判定 | 根拠 | 記録 | 種類 | 操作 | 宛先(例) | 発生箇所 | 経由 | プロセス | テスト(例) | 回数 | strace |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 許可 | allow.tests | JS | fs.write | writeFile | {tmp}/t | test/a.test.mts |  |  | t2 | 1 | 0 |
 

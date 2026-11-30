@@ -4,9 +4,7 @@
   "command": ["node", "--test", "test/check.mts"],
   "vars": { "out": "{tmp}/*" },
   "allow": {
-    "tests": { "fs.write": ["{tmp}/**"] },
-    "runtime": { "exec": ["{node}"] },
-    "unhooked": { "exec": ["{node}"] }
+    "tests": { "fs.write": ["{tmp}/**"] }
   },
   "ignore": { "fs.write": ["/dev/**"] }
 }

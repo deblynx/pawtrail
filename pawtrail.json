@@ -1,5 +1,5 @@
 {
-  "$comment": "pawtrail audits itself: its tests (built beforehand: cargo test --release --no-run) run in its sandbox, and the operations of its Rust code are told apart by their stacks. The tests that run the sandbox themselves skip there (strace cannot run under strace); the bwrap they start to check for it creates its mount points and, without root, maps the user namespace (/proc/<pid>/uid_map ...). The property tests run with few cases here (PAWTRAIL_PROPTEST_CASES): the audit is about the operations; the test step runs them in full.",
+  "$comment": "pawtrail audits itself: its tests (built beforehand: cargo test --release --no-run) run in its sandbox, and the operations of its Rust code are told apart by their stacks; what its code does is in pawtrail.snap. The tests that run the sandbox themselves skip there (strace cannot run under strace); the bwrap they start to check for it creates its mount points and, without root, maps the user namespace (/proc/<pid>/uid_map ...), and the tests of the JS hook start Node with the hook writing its records elsewhere: allow.tests. pawtrail's own mkdtemp names its directories with 6 random letters and digits (snapshot.generalize). The property tests run with few cases here (PAWTRAIL_PROPTEST_CASES): the audit is about the operations; the test step runs them in full.",
   "sources": [
     "src",
     "assets"
@@ -26,40 +26,33 @@
   "allow": {
     "tests": {
       "fs.write": [
-        "{tmp}/**"
+        "{tmp}/**",
+        "{hosttmp}/newroot",
+        "{hosttmp}/oldroot",
+        "/proc/*/uid_map",
+        "/proc/*/gid_map",
+        "/proc/*/setgroups"
       ],
       "exec": [
         "bwrap",
         "strace",
         "{root}/target/release/pawtrail",
-        "{node}"
-      ]
-    },
-    "unhooked": {
-      "exec": [
-        "{root}/target/release/deps/*",
+        "{node}",
         "true",
-        "sh",
-        "{node}"
-      ],
-      "fs.write": [
-        "{root}/target/release/.cargo-lock",
-        "{root}/target/release/.cargo-build-lock",
-        "{root}/target/release/.cargo-artifact-lock",
-        "{hosttmp}/newroot",
-        "{hosttmp}/oldroot",
-        "{tmp}/pawtrail-tmp-*/**",
-        "/proc/*/uid_map",
-        "/proc/*/gid_map",
-        "/proc/*/setgroups",
-        "{tmp}/pawtrail-hooktest-*/**",
-        "{tmp}/hooktest-*/**",
-        "{tmp}/pawtrail-hookmask-*/**"
+        "sh"
       ],
       "net": [
         "127.0.0.1:*"
       ]
     }
+  },
+  "snapshot": {
+    "generalize": [
+      [
+        "/pawtrail-tmp-[A-Za-z0-9]{6}",
+        "/pawtrail-tmp-*"
+      ]
+    ]
   },
   "ignore": {
     "fs.write": [

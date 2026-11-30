@@ -145,7 +145,6 @@ td pre { margin: 0; font-family: var(--mono); font-size: 12px; white-space: pre-
 .src .note { display: grid; grid-template-columns: 62px 1fr; font-family: var(--sans); font-size: 12px; }
 .src .note > div:last-child { padding: 3px 12px 3px 8px; margin: 1px 0; border-left: 3px solid var(--line); }
 .src .note.sink > div:last-child { border-left-color: var(--warn); background: var(--warn-soft); }
-.src .note.ann > div:last-child { border-left-color: var(--accent); background: var(--accent-soft); }
 .src .note.excl > div:last-child { border-left-color: var(--excl); background: var(--excl-soft); }
 .src .note.missed > div:last-child { border-left-color: var(--bad); background: var(--bad-soft); }
 .src .gap { color: var(--muted); padding: 2px 0 2px 66px; font-family: var(--sans); font-size: 12px; background: var(--bg); }
@@ -165,3 +164,5 @@ tr.detail > td { padding: 6px 12px 12px 28px; background: var(--panel); }
 .calls td { white-space: pre-wrap; word-break: break-all; vertical-align: top; }
 .more { color: var(--muted); font-size: 12px; margin-left: 4px; white-space: nowrap; }
 header .sub.warn { color: var(--bad, #b42318); }
+pre.cmd { margin: 0 0 12px; padding: 8px 12px; border-radius: 6px; background: var(--accent-soft); font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
+.at { font-size: 11px; opacity: 0.8; }

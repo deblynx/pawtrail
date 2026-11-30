@@ -1,5 +1,5 @@
 # pawtrail: its own checks, and the audit of pawtrail itself (its tests run in its sandbox while the external operations are
-# recorded, then checked against the pawtrail annotations in its source). See docs/design.md.
+# recorded, then checked against its snapshot, pawtrail.snap). See docs/design.md and docs/snapshots.md.
 name: pawtrail
 on:
   push:

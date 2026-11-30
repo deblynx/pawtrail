@@ -1,22 +1,32 @@
-//! The command line: pawtrail <lint|run|verify> [dir] [--out <dir>] [--report <dir>] [--lang <en|ja>]
+//! The command line: pawtrail <lint|run|verify|review|accept|prune|snapshot import> [dir] [options]
 
 use crate::lang::Lang;
+use crate::snapshot::{fingerprint, Entry, Snapshot, SNAPSHOT_FILE};
 use crate::{classify, config, coverage, lint, patterns, report, run, util, verify};
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Result};
+use serde_json::Value;
 use std::collections::HashMap;
 
-const USAGE: &str = "usage: pawtrail <lint|run|verify> [dir] [--out <dir>] [--report <dir>] [--lang <en|ja>]
+const USAGE: &str = "usage: pawtrail <command> [dir] [options]
 
-  lint    check the pawtrail annotations of the sources (no sandbox)
-  run     lint, run the tests in the sandbox while recording, then verify
-  verify  verify the records of an earlier run again
+  lint             list the sinks of the sources: the code that may make an external operation (no sandbox)
+  run              run the tests in the sandbox while recording, then verify
+  verify           compare the records of the last run with the snapshot (pawtrail.snap); write the reports
+  review           list the differences the last verify found, numbered
+  accept <n>...    add the numbered new operations to the snapshot, then verify again
+                     --all             every new operation (a tool's first snapshot)
+                     --as <pattern>    the entry's target pattern, instead of the one made from the targets seen
+                     --reason <text>   why the tool does it (kept in the entry)
+  prune <n>...     remove the numbered entries not seen from the snapshot, then verify again (--all: every one)
+  snapshot import  carry the reasons of `// pawtrail:` annotations to the snapshot's entries (once, when moving
+                   from annotations to a snapshot; see docs/snapshots.md)
 
 dir is the directory with pawtrail.json (default: the current directory).
 --out is where the records and the report go (default: <dir>/.pawtrail).
 --report writes the report files there instead of --out.
 --lang is the language of the reports and of this output: en (the default) or ja.
   PAWTRAIL_LANG sets it too; --lang wins.
-lint --json prints the sinks, annotations and problems as JSON.";
+lint --json prints the sinks as JSON.";
 
 /// The language: --lang, else PAWTRAIL_LANG, else English
 fn choose_lang(arg: Option<&str>) -> Result<Lang> {
@@ -30,26 +40,175 @@ fn choose_lang(arg: Option<&str>) -> Result<Lang> {
     }
 }
 
-fn print_lint(r: &lint::LintResult, root: &str) {
+fn print_lint(r: &lint::LintResult, root: &str, lang: Lang) {
     for i in &r.issues {
         println!("{}:{}: {}", util::relative(root, &i.file), i.line, i.message);
     }
-    println!("lint: {} file(s), {} sink(s), {} annotation(s), {} problem(s)", r.files.len(), r.sinks.len(), r.annotations.len(), r.issues.len());
-}
-
-/// Annotations may only use the built-in variables and the ones defined in pawtrail.json
-fn check_variables(l: &mut lint::LintResult, vars: &patterns::Vars) {
-    for a in &l.annotations {
-        for pat in &a.patterns {
-            if let Err(e) = patterns::expand(pat, vars) {
-                l.issues.push(lint::Issue { file: a.file.clone(), line: a.line, message: format!("pawtrail: {e} (define it in pawtrail.json \"vars\")") });
+    println!("lint: {} file(s), {} sink(s), {} problem(s)", r.files.len(), r.sinks.len(), r.issues.len());
+    if !r.annotations.is_empty() {
+        println!(
+            "{}",
+            match lang {
+                Lang::En => format!(
+                    "lint: {} `// pawtrail:` annotation(s): no longer used; `pawtrail snapshot import` carries their reasons to {SNAPSHOT_FILE}, then remove them (docs/snapshots.md)",
+                    r.annotations.len()
+                ),
+                Lang::Ja => format!(
+                    "lint: `// pawtrail:` 注釈 {} 件: もう使いません。`pawtrail snapshot import` で理由を {SNAPSHOT_FILE} に移してから消してください(docs/snapshots.md)",
+                    r.annotations.len()
+                ),
             }
-        }
+        );
     }
 }
 
+/// The snapshot file's text ("" when there is none yet)
+fn snapshot_text(root: &str) -> Result<String> {
+    let path = util::join(&[root, SNAPSHOT_FILE]);
+    match std::fs::read_to_string(&path) {
+        Ok(t) => Ok(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(anyhow!("{path}: {e}")),
+    }
+}
+
+/// The findings of the last verify (report.json), checked to be about the snapshot as it is now
+fn last_findings(report_dir: &str, snap_text: &str, lang: Lang) -> Result<Vec<Value>> {
+    let path = util::join(&[report_dir, "report.json"]);
+    let text = std::fs::read_to_string(&path).map_err(|e| anyhow!("{path}: {e} (run `pawtrail run` or `pawtrail verify` first)"))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| anyhow!("{path}: {e}"))?;
+    if v.get("snapshot").and_then(Value::as_str) != Some(fingerprint(snap_text).as_str()) {
+        bail!(
+            "{}",
+            lang.pick(
+                "pawtrail.snap changed since the last verify: its numbers no longer apply (run `pawtrail verify` for new numbers)",
+                "最後の verify のあとで pawtrail.snap が変わっています: その番号はもう使えません(`pawtrail verify` で番号を取り直してください)",
+            )
+        );
+    }
+    Ok(v.get("findings").and_then(Value::as_array).cloned().unwrap_or_default())
+}
+
+/// The findings with these numbers and this rule; every number must be one
+fn numbered<'a>(findings: &'a [Value], numbers: &[usize], all: bool, rule: &str, lang: Lang) -> Result<Vec<&'a Value>> {
+    let of_rule: Vec<&Value> = findings.iter().filter(|f| f["rule"] == rule).collect();
+    if all {
+        return Ok(of_rule);
+    }
+    if numbers.is_empty() {
+        bail!("{}\n\n{USAGE}", lang.pick("give the numbers (or --all)", "番号(か --all)を指定してください"));
+    }
+    numbers
+        .iter()
+        .map(|&n| {
+            of_rule.iter().copied().find(|f| f["number"].as_u64() == Some(n as u64)).ok_or_else(|| match (rule, lang) {
+                ("new", Lang::En) => anyhow!("{n} is not a new operation of the last verify (`pawtrail review` lists them; prune removes entries not seen)"),
+                ("new", Lang::Ja) => anyhow!("{n} は最後の verify の新しい操作ではありません(`pawtrail review` で一覧。現れなかった項目は prune で消します)"),
+                (_, Lang::En) => anyhow!("{n} is not an entry not seen of the last verify (`pawtrail review` lists them; accept adds new operations)"),
+                (_, Lang::Ja) => anyhow!("{n} は最後の verify の現れなかった項目ではありません(`pawtrail review` で一覧。新しい操作は accept で足します)"),
+            })
+        })
+        .collect()
+}
+
+fn entry_of(f: &Value) -> Result<Entry> {
+    serde_json::from_value(f["entry"].clone()).map_err(|e| anyhow!("report.json: an entry: {e}"))
+}
+
+/// `pawtrail review`: the differences of the last verify, grouped by site, with examples
+fn review(findings: &[Value], lang: Lang) {
+    let l = lang;
+    let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+    for (rule, title) in [
+        ("new", l.pick("New operations (failures: no entry of pawtrail.snap explains them)", "新しい操作(失敗: pawtrail.snap のどの項目でも説明されない)")),
+        (
+            "not-seen",
+            l.pick(
+                "Entries not seen (reported only: the tests may not have reached them)",
+                "現れなかった項目(報告のみ: テストがそこを通らなかっただけかもしれない)",
+            ),
+        ),
+    ] {
+        let list: Vec<&Value> = findings.iter().filter(|f| f["rule"] == rule).collect();
+        if list.is_empty() {
+            continue;
+        }
+        println!("{title}: {}", list.len());
+        let mut last_site = String::new();
+        for f in list {
+            let e = &f["entry"];
+            let site = s(&e["site"]);
+            if site != last_site {
+                let sig = f["signature"].as_str().map(|x| format!("    {x}")).unwrap_or_default();
+                println!("\n  {site}{sig}");
+                last_site = site;
+            }
+            let via = e["via"].as_str().map(|v| format!(" via {v}")).unwrap_or_default();
+            let count = f["count"].as_u64().unwrap_or(0);
+            let detail = f["detail"].as_str().map(|d| format!("  ({})", verify::detail_text(d, l))).unwrap_or_default();
+            let times = if rule == "new" {
+                match l {
+                    Lang::En => format!("  ({count} time{})", if count == 1 { "" } else { "s" }),
+                    Lang::Ja => format!("({count} 回)"),
+                }
+            } else {
+                String::new()
+            };
+            println!("    [{}] {}{via} {}{times}{detail}", f["number"], s(&e["kind"]), s(&e["target"]));
+            if rule == "new" {
+                let targets: Vec<String> = f["targets"].as_array().into_iter().flatten().map(&s).collect();
+                let tests: Vec<String> = f["tests"].as_array().into_iter().flatten().map(&s).collect();
+                for t in targets {
+                    println!("         {} {t}", l.pick("e.g.", "例"));
+                }
+                if !tests.is_empty() {
+                    println!("         {} {}", l.pick("tests:", "テスト:"), tests.join(", "));
+                }
+                if let Some(at) = f["at"].as_str() {
+                    println!("         {} {at}", l.pick("at", "場所"));
+                }
+            } else if let Some(r) = e["reason"].as_str() {
+                println!("         {} {r}", l.pick("reason:", "理由:"));
+            }
+        }
+        println!();
+    }
+    if !findings.iter().any(|f| f["rule"] == "new" || f["rule"] == "not-seen") {
+        println!("{}", l.pick("No differences from the snapshot.", "スナップショットとの違いはありません。"));
+        return;
+    }
+    println!(
+        "{}",
+        l.pick(
+            "Accept: pawtrail accept <n>... [--as <pattern>] [--reason <text>]; remove entries not seen: pawtrail prune <n>...",
+            "承認: pawtrail accept <n>... [--as <パターン>] [--reason <文>]。現れなかった項目を消す: pawtrail prune <n>...",
+        )
+    );
+}
+
+/// `pawtrail snapshot import`: each annotation's reason to the entries of the function it is in (of its kind, without a
+/// reason yet); returns the annotations no entry came from
+fn import_annotations(snap: &mut Snapshot, l: &lint::LintResult, root: &str) -> Vec<String> {
+    let mut sites = crate::sites::SiteCache::default();
+    let mut lonely = vec![];
+    for a in &l.annotations {
+        let site = sites.site(&a.file, &util::relative(root, &a.file), a.start);
+        let mut found = false;
+        for e in snap.entries.iter_mut().filter(|e| e.site == site && e.kind == a.kind) {
+            found = true;
+            if e.reason.is_none() && !a.reason.is_empty() {
+                e.reason = Some(a.reason.clone());
+            }
+        }
+        if !found {
+            lonely.push(format!("{}:{}: {} {} -- {}", util::relative(root, &a.file), a.line, a.kind, a.patterns.join(" "), a.reason));
+        }
+    }
+    lonely
+}
+
 fn write(path: &str, text: &str) -> Result<()> {
-    // pawtrail: fs.write ** -- the records and the reports, in the directories given with --out and --report
+    // The records and the reports, in the directories given with --out and --report
     std::fs::write(path, text).map_err(|e| anyhow::anyhow!("{path}: {e}"))
 }
 
@@ -58,7 +217,7 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
     if argv.first().map(String::as_str) == Some("__probe") {
         return Ok(run::probe(argv.get(1).map(String::as_str) == Some("node")));
     }
-    let Some(cmd) = argv.first().cloned() else {
+    let Some(mut cmd) = argv.first().cloned() else {
         println!("{USAGE}");
         return Ok(2);
     };
@@ -66,17 +225,28 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
         println!("{USAGE}");
         return Ok(0);
     }
+    let mut rest = argv.iter().skip(1).peekable();
+    if cmd == "snapshot" {
+        match rest.next().map(String::as_str) {
+            Some("import") => cmd = "snapshot import".into(),
+            _ => bail!("snapshot: the only subcommand is import\n\n{USAGE}"),
+        }
+    }
     let mut dir = ".".to_string();
     let mut out: Option<String> = None;
     let mut report_dir: Option<String> = None;
     let mut json = false;
     let mut lang_arg: Option<String> = None;
+    let mut numbers: Vec<usize> = vec![];
+    let mut all = false;
+    let mut as_pattern: Option<String> = None;
+    let mut reason: Option<String> = None;
+    let takes_numbers = cmd == "accept" || cmd == "prune";
     // (an iterator, not an index: a loop over the arguments cannot fail to advance)
-    let mut args = argv.iter().skip(1);
-    while let Some(a) = args.next() {
+    while let Some(a) = rest.next() {
         if a == "--out" || a == "--report" {
             // A missing value must not become "" (the current directory, which run would clear)
-            let Some(v) = args.next().filter(|v| !v.is_empty() && !v.starts_with('-')).cloned() else {
+            let Some(v) = rest.next().filter(|v| !v.is_empty() && !v.starts_with('-')).cloned() else {
                 bail!("{a} needs a directory\n\n{USAGE}");
             };
             if a == "--out" {
@@ -85,36 +255,146 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
                 report_dir = Some(v);
             }
         } else if a == "--lang" {
-            let Some(v) = args.next().cloned() else {
+            let Some(v) = rest.next().cloned() else {
                 bail!("--lang needs en or ja\n\n{USAGE}");
             };
             lang_arg = Some(v);
         } else if a == "--json" {
             json = true;
+        } else if takes_numbers && a == "--all" {
+            all = true;
+        } else if cmd == "accept" && (a == "--as" || a == "--reason") {
+            let Some(v) = rest.next().filter(|v| !v.is_empty()).cloned() else {
+                bail!("{a} needs a value\n\n{USAGE}");
+            };
+            if a == "--as" {
+                as_pattern = Some(v);
+            } else {
+                reason = Some(v);
+            }
         } else if a.starts_with('-') {
             bail!("unknown option {a}\n\n{USAGE}");
+        } else if takes_numbers && !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit()) {
+            numbers.push(a.parse().map_err(|_| anyhow!("{a}: not a number"))?);
         } else {
             dir = a.clone();
         }
     }
-    if !["lint", "run", "verify"].contains(&cmd.as_str()) {
+    if !["lint", "run", "verify", "review", "accept", "prune", "snapshot import"].contains(&cmd.as_str()) {
         bail!("unknown command {cmd}\n\n{USAGE}");
+    }
+    if all && !numbers.is_empty() {
+        bail!("--all or numbers, not both\n\n{USAGE}");
     }
     let lang = choose_lang(lang_arg.as_deref())?;
     let config = config::load_config(&dir)?;
     let out_dir = verify::canon(&util::resolve(&[out.as_deref().unwrap_or(&util::join(&[&config.root, ".pawtrail"]))]));
     let mut p = run::run_paths(&out_dir);
+    let rep = util::resolve(&[report_dir.as_deref().unwrap_or(&p.out)]);
+    let snap_path = util::join(&[&config.root, SNAPSHOT_FILE]);
+    let mut snap_text = snapshot_text(&config.root)?;
+    let mut snapshot = Snapshot::parse(&snap_text)?;
+
+    if cmd == "review" {
+        review(&last_findings(&rep, &snap_text, lang)?, lang);
+        return Ok(0);
+    }
+    if cmd == "accept" || cmd == "prune" {
+        let findings = last_findings(&rep, &snap_text, lang)?;
+        if cmd == "accept" {
+            let chosen = numbered(&findings, &numbers, all, "new", lang)?;
+            let vars = verify::default_vars(&config, &p.tmp, &p.coverage)?;
+            for f in &chosen {
+                let mut e = entry_of(f)?;
+                if let Some(pattern) = &as_pattern {
+                    // The pattern must explain what was seen, or the operations stay new
+                    for call in f["calls"].as_array().into_iter().flatten() {
+                        let shown = call["target"].as_str().unwrap_or("");
+                        let target = patterns::expand(shown, &vars.map).unwrap_or_else(|_| shown.to_string());
+                        if !patterns::matches(&e.kind, pattern, &target, &vars.map).map_err(anyhow::Error::msg)? {
+                            bail!(
+                                "{}",
+                                match lang {
+                                    Lang::En => format!("--as {pattern}: does not match {shown}, a target of {}", f["number"]),
+                                    Lang::Ja => format!("--as {pattern}: {} の宛先 {shown} に合いません", f["number"]),
+                                }
+                            );
+                        }
+                    }
+                    e.target = pattern.clone();
+                }
+                if reason.is_some() {
+                    e.reason = reason.clone();
+                }
+                snapshot.entries.push(e);
+            }
+            println!(
+                "{}",
+                match lang {
+                    Lang::En => format!("accept: {} entr{} added to {SNAPSHOT_FILE}", chosen.len(), if chosen.len() == 1 { "y" } else { "ies" }),
+                    Lang::Ja => format!("accept: {SNAPSHOT_FILE} に {} 件の項目を足しました", chosen.len()),
+                }
+            );
+        } else {
+            let chosen = numbered(&findings, &numbers, all, "not-seen", lang)?;
+            let gone: Vec<Entry> = chosen.iter().map(|f| entry_of(f)).collect::<Result<_>>()?;
+            snapshot.entries.retain(|e| !gone.iter().any(|g| g.key() == e.key()));
+            println!(
+                "{}",
+                match lang {
+                    Lang::En => format!("prune: {} entr{} removed from {SNAPSHOT_FILE}", gone.len(), if gone.len() == 1 { "y" } else { "ies" }),
+                    Lang::Ja => format!("prune: {SNAPSHOT_FILE} から {} 件の項目を消しました", gone.len()),
+                }
+            );
+        }
+        snap_text = snapshot.to_text();
+        write(&snap_path, &snap_text)?;
+        snapshot = Snapshot::parse(&snap_text)?;
+        // Then verify again: new numbers, and the reports of the snapshot as it is now
+        cmd = "verify".into();
+    }
+
     if cmd == "run" {
         p = run::prepare_run(p, &config)?;
     }
     let vars = verify::default_vars(&config, &p.tmp, &p.coverage)?;
-    let mut l = lint::lint(&config.root, &config.sources)?;
-    check_variables(&mut l, &vars.map);
+    let l = lint::lint(&config.root, &config.sources)?;
+    if cmd == "snapshot import" {
+        let lonely = import_annotations(&mut snapshot, &l, &config.root);
+        snap_text = snapshot.to_text();
+        write(&snap_path, &snap_text)?;
+        let with_reason = snapshot.entries.iter().filter(|e| e.reason.is_some()).count();
+        println!(
+            "{}",
+            match lang {
+                Lang::En =>
+                    format!("snapshot import: {} annotation(s) read; {with_reason} of {} entries have a reason", l.annotations.len(), snapshot.entries.len()),
+                Lang::Ja => format!(
+                    "snapshot import: 注釈 {} 件を読みました。項目 {} 件のうち理由のあるもの {with_reason} 件",
+                    l.annotations.len(),
+                    snapshot.entries.len()
+                ),
+            }
+        );
+        if !lonely.is_empty() {
+            println!(
+                "{}",
+                lang.pick(
+                    "Annotations no entry came from (the tests never made their operation: a test is missing, or the code is dead):",
+                    "どの項目にもならなかった注釈(その操作をテストが一度もしなかった: テストが足りないか、使われないコード):",
+                )
+            );
+            for x in lonely {
+                println!("  {x}");
+            }
+        }
+        return Ok(0);
+    }
     if json {
         println!("{}", serde_json::to_string_pretty(&l)?);
         return Ok(if l.issues.is_empty() { 0 } else { 1 });
     }
-    print_lint(&l, &config.root);
+    print_lint(&l, &config.root, lang);
     if cmd == "lint" {
         return Ok(if l.issues.is_empty() { 0 } else { 1 });
     }
@@ -158,8 +438,7 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
         let texts: HashMap<String, String> = l.files.iter().map(|f| (f.clone(), std::fs::read_to_string(f).unwrap_or_default())).collect();
         classify::classify(cov, &l, &texts);
     }
-    let rep = util::resolve(&[report_dir.as_deref().unwrap_or(&p.out)]);
-    // pawtrail: fs.write ** -- the directory given with --report
+    // The directory given with --report
     std::fs::create_dir_all(&rep)?;
     let own: Vec<String> = vec![
         p.hook.clone(),
@@ -176,6 +455,7 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
     let v = verify::verify(&verify::VerifyInput {
         config: &config,
         lint: &l,
+        snapshot: &snapshot,
         hook: verify::read_hook_logs(&p.hook)?,
         strace,
         vars: &vars,
@@ -184,13 +464,22 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
         coverage: coverage.as_deref(),
         missing,
         symbolize: None,
+        sites: None,
     })?;
     let cov = coverage.as_deref();
-    let md = report::markdown(&v.findings, &v.summary, &v.captures, cov, Some(&l), &config.root, lang);
+    let md = report::markdown(&v.findings, &v.summary, &v.captures, &v.entries, cov, Some(&l), &config.root, lang);
     write(&util::join(&[&rep, "report.md"]), &md)?;
     let rel_cov: Option<Vec<coverage::FileCoverage>> =
         coverage.as_ref().map(|c| c.iter().map(|f| coverage::FileCoverage { file: util::relative(&config.root, &f.file), ..f.clone() }).collect());
-    let report_json = serde_json::json!({ "summary": v.summary, "findings": v.findings, "captures": v.captures, "coverage": rel_cov });
+    // (the snapshot's fingerprint: accept and prune refuse the numbers once the snapshot has changed)
+    let report_json = serde_json::json!({
+        "snapshot": fingerprint(&snap_text),
+        "summary": v.summary,
+        "findings": v.findings,
+        "entries": v.entries,
+        "captures": v.captures,
+        "coverage": rel_cov,
+    });
     let mut report_json = report_json;
     if rel_cov.is_none() {
         report_json.as_object_mut().unwrap().remove("coverage");
@@ -198,11 +487,12 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
     write(&util::join(&[&rep, "report.json"]), &(serde_json::to_string_pretty(&report_json)? + "\n"))?;
     let comment = report::comment_markdown(&util::basename(&config.root), &config.root, &v.summary, &v.findings, &v.captures, cov, lang);
     write(&util::join(&[&rep, "comment.md"]), &comment)?;
-    let data = report::html_data(&config.root, &v.summary, &v.findings, &v.captures, cov, &l, &report::iso_time(std::time::SystemTime::now()), lang);
+    let data =
+        report::html_data(&config.root, &v.summary, &v.findings, &v.captures, &v.entries, cov, &l, &report::iso_time(std::time::SystemTime::now()), lang);
     write(&util::join(&[&rep, "report.html"]), &report::render_html(&data))?;
     println!(
         "\n{}\nreport: {} (also report.md, report.json)",
-        report::markdown(&v.findings, &v.summary, &[], None, None, "", lang),
+        report::markdown(&v.findings, &v.summary, &[], &[], None, None, "", lang),
         util::join(&[&rep, "report.html"])
     );
     // When the coverage is below the minimum, say where (the CI log is often all one has)

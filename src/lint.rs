@@ -1,5 +1,6 @@
-//! Static part: finds the external-operation sinks in the source and the pawtrail annotations, and reports sinks without an
-//! annotation, annotations without a sink, and malformed annotations.
+//! Static part: finds the external-operation sinks in the source (the report shows the sinks of functions with no entry in
+//! the snapshot). It also reads the `// pawtrail:` annotations that came before the snapshot, for `pawtrail snapshot
+//! import`; a malformed one is left out.
 
 use crate::ast::{self, build_tree, line_starts};
 use crate::patterns::{is_kind, KINDS};
@@ -441,29 +442,10 @@ pub fn annotations_of(file: &str, text: &str, ends: &HashMap<usize, usize>) -> (
     (annotations, issues)
 }
 
-/// Sinks without an annotation, and annotations without a sink
-pub fn cross_check(file: &str, sinks: &[Sink], annotations: &[Annotation], issues: &mut Vec<Issue>) {
-    let covers = |a: &Annotation, s: &Sink| a.kind == s.kind && s.line >= a.start && s.line <= a.end;
-    for s in sinks {
-        if !annotations.iter().any(|a| covers(a, s)) {
-            issues.push(Issue { file: file.into(), line: s.line, message: format!("{} ({}) has no pawtrail annotation", s.api, s.kind) });
-        }
-    }
-    for a in annotations {
-        if !sinks.iter().any(|s| covers(a, s)) {
-            issues.push(Issue {
-                file: file.into(),
-                line: a.line,
-                message: format!("pawtrail: {} annotation does not cover any {} operation (lines {}-{})", a.kind, a.kind, a.start, a.end),
-            });
-        }
-    }
-}
-
 pub fn lint_file(file: &str, text: &str) -> (Vec<Sink>, Vec<Annotation>, Vec<Issue>) {
     let mut sinks = vec![];
     let mut annotations = vec![];
-    let mut issues = vec![];
+    let issues = vec![];
     let starts = line_starts(text);
     let line_of = |off: usize| starts.partition_point(|&s| s <= off);
 
@@ -495,9 +477,10 @@ pub fn lint_file(file: &str, text: &str) -> (Vec<Sink>, Vec<Annotation>, Vec<Iss
     }
 
     let ends: HashMap<usize, usize> = start_node.into_iter().map(|(l, (_, e))| (l, line_of(e))).collect();
-    let (a, i) = annotations_of(file, text, &ends);
+    // (annotations are read only to carry their reasons to the snapshot: `pawtrail snapshot import`; a malformed one is
+    // left out)
+    let (a, _) = annotations_of(file, text, &ends);
     annotations.extend(a);
-    issues.extend(i);
 
     // --- sinks ---
     let alloc = Allocator::default();
@@ -510,8 +493,6 @@ pub fn lint_file(file: &str, text: &str) -> (Vec<Sink>, Vec<Annotation>, Vec<Iss
         sinks.push(Sink { file: file.into(), line: line_of(off), kind, api });
     }
 
-    // --- cross-check ---
-    cross_check(file, &sinks, &annotations, &mut issues);
     (sinks, annotations, issues)
 }
 

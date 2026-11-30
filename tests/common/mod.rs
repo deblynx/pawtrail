@@ -12,7 +12,8 @@ impl TempDir {
         let base = std::fs::canonicalize(std::env::temp_dir()).unwrap();
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         for i in 0..1000 {
-            let p: PathBuf = base.join(format!("{prefix}{}-{nanos}-{i}", std::process::id()));
+            // (one run of digits after the prefix: the snapshot of pawtrail's own audit makes it `*`, see pawtrail.json)
+            let p: PathBuf = base.join(format!("{prefix}{}{nanos}{i:03}", std::process::id()));
             if std::fs::create_dir(&p).is_ok() {
                 return TempDir(p.to_string_lossy().into_owned());
             }

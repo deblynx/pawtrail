@@ -1,11 +1,13 @@
-//! The check: joins the hook records, the strace records, the annotations and the policy, and produces the findings and the
+//! The check: joins the hook records, the strace records, the snapshot and the policy, and produces the findings and the
 //! list of everything captured.
 
 use crate::config::{Allow, Config};
 use crate::coverage::FileCoverage;
 use crate::lang::Lang;
-use crate::lint::{Annotation, LintResult};
+use crate::lint::LintResult;
 use crate::patterns::{expand, matches_any, Vars};
+use crate::sites::{SiteCache, SitesFn};
+use crate::snapshot::{generalize, Entry, Snapshot, COMMAND, RUNTIME};
 use crate::stack::{is_internal, package_of, parse_stack, Frame};
 use crate::strace::{parse_strace, Proc, StackEntry, StraceResult, SysEvent};
 use crate::symbolize::{origin, Origin, SourceFrame, Symbolize, Symbolizer};
@@ -13,6 +15,7 @@ use crate::util::{self, basename, dirname, js_cmp, relative};
 use anyhow::{bail, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
@@ -63,25 +66,21 @@ pub struct Call {
 pub const CALLS_LIMIT: usize = 1000;
 
 /// The rules, in the order of the report: the id, and the text in English and in Japanese
-pub const RULES: [(&str, &str, &str); 15] = [
-    ("unannotated", "From a place with no annotation", "注釈の無い場所から発生"),
-    ("outside-pattern", "Target outside the annotation's patterns", "宛先が注釈のパターン外"),
+pub const RULES: [(&str, &str, &str); 11] = [
+    ("new", "A new operation: no entry of the snapshot explains it", "新しい操作(スナップショットのどの項目でも説明されない)"),
     ("test-not-allowed", "Test code outside allow.tests", "テストコードからの操作が allow.tests の外"),
-    ("dependency-not-allowed", "A dependency outside its policy", "依存パッケージがポリシー外の操作をした"),
-    ("runtime-not-allowed", "The runtime outside allow.runtime", "ランタイム内部からの操作が allow.runtime の外"),
-    ("strace-only", "Seen only by strace (the JS hook was bypassed)", "strace にだけ出る操作(JS フックの迂回)"),
-    ("unhooked-not-allowed", "A process without the JS hook outside allow.unhooked", "JS フックの無いプロセスの操作が allow.unhooked の外"),
     ("sandbox-denied", "An attempt the sandbox denied", "サンドボックスが拒否した試み"),
     ("records-missing", "No or broken records of the run (nothing was audited)", "実行の記録が無い・壊れている(監査できない)"),
     ("tests-failed", "The test command failed", "テストのコマンドが失敗した"),
     ("coverage-missing", "Coverage has floors but could not be measured", "coverage の下限があるのにカバレッジを測れなかった"),
     ("coverage-below", "Coverage below the floor", "カバレッジが coverage の下限未満"),
     ("coverage-ignore-invalid", "A malformed coverage exclusion", "カバレッジの除外の書き方が正しくない"),
-    ("uncovered", "A sink no test reached", "テストで一度も通らなかった sink"),
+    ("not-seen", "An entry of the snapshot no operation matched", "どの操作にも当たらなかったスナップショットの項目"),
+    ("uncovered", "A sink in a function with no entry for it, which no test reached", "項目の無い関数の sink で、テストで一度も通らなかったもの"),
     (
         "executed-unrecorded",
-        "The line ran, but the hook did not see it (a process without the hook, ...)",
-        "行は通ったが記録フックでは見ていない(フックの無いプロセスなど)",
+        "A sink in a function with no entry for it: the line ran, but no operation was recorded",
+        "項目の無い関数の sink で、行は通ったが操作は記録されなかったもの",
     ),
 ];
 
@@ -91,10 +90,11 @@ pub fn rule_text(rule: &str, lang: Lang) -> &'static str {
 
 /// The reasons an operation was allowed (`Capture::basis`) other than a setting's name: always in English (report.json),
 /// translated by [`basis_text`]
-pub const BASIS_ANNOTATION: &str = "annotation ";
+pub const BASIS_SNAPSHOT: &str = "pawtrail.snap";
 pub const BASIS_FOLLOW_UP: &str = "follow-up of an earlier operation (rm -r, ...)";
-pub const BASIS_RUNTIME_STRACE_ONLY: &str = "allow.runtime (strace only)";
 const BASIS_VIA: (&str, &str) = ("a connection inside ", " (judged by that call)");
+/// The detail of an operation of a process with the JS hook that the hook did not see
+pub const STRACE_ONLY: &str = "seen only by strace: the JS hook was bypassed";
 
 /// The reason an operation was allowed, in the language of the report
 pub fn basis_text(basis: &str, lang: Lang) -> String {
@@ -104,16 +104,17 @@ pub fn basis_text(basis: &str, lang: Lang) -> String {
     if basis == BASIS_FOLLOW_UP {
         return "前の操作の続き(rm -r など)".into();
     }
-    if basis == BASIS_RUNTIME_STRACE_ONLY {
-        return "allow.runtime(strace のみ)".into();
-    }
     if let Some(op) = basis.strip_prefix(BASIS_VIA.0).and_then(|r| r.strip_suffix(BASIS_VIA.1)) {
         return format!("{op} の中の接続({op} の呼び出しで判定)");
     }
-    // "annotation <file>:<line>", alone or after "allow.dependencies.<pkg> + "
-    match basis.strip_prefix(BASIS_ANNOTATION) {
-        Some(rest) => format!("注釈 {rest}"),
-        None => basis.replacen(&format!(" + {BASIS_ANNOTATION}"), " + 注釈 ", 1),
+    basis.to_string()
+}
+
+/// A detail of a finding, in the language of the report
+pub fn detail_text(detail: &str, lang: Lang) -> String {
+    match (lang, detail) {
+        (Lang::Ja, STRACE_ONLY) => "strace にだけ出た: JS フックの迂回".into(),
+        _ => detail.to_string(),
     }
 }
 fn rule_index(rule: &str) -> usize {
@@ -126,6 +127,9 @@ pub struct Finding {
     pub fail: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<&'static str>,
+    /// For a new operation and an entry not seen: its number for `pawtrail accept` and `pawtrail prune`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -134,9 +138,19 @@ pub struct Finding {
     pub process: Option<String>,
     /// Up to 3 example targets (with {tmp}, {root}, ... put back)
     pub targets: Vec<String>,
-    /// file:line of the tool's own code (relative to the root)
+    /// The function of the tool (`file#function`, relative to the root), `<runtime>` or `<command>`; the file of test
+    /// code; file:line for a finding about a line
     #[serde(skip_serializing_if = "Option::is_none")]
     pub site: Option<String>,
+    /// Where in the site (file:line), the first time
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// The site's signature, as written
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+    /// For a new operation: the entry that would explain it (what `pawtrail accept` adds); for an entry not seen: that entry
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry: Option<Entry>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pkg: Option<String>,
     /// For operations of a process without the JS hook: the code that started that process (file:line)
@@ -164,11 +178,13 @@ pub struct Capture {
     pub source: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rule: Option<&'static str>,
-    /// Why it passed: the annotation (file:line), allow.tests, allow.dependencies.<pkg>, allow.runtime, ignore, ...
+    /// Why it passed: pawtrail.snap (an entry explained it), allow.tests, ignore, ...
     pub basis: String,
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub site: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -203,8 +219,9 @@ pub struct Summary {
     pub processes: usize,
     pub hooked_processes: usize,
     pub sinks: usize,
-    pub annotations: usize,
-    pub covered: usize,
+    /// The entries of the snapshot, and how many of them explained an operation of this run
+    pub entries: usize,
+    pub entries_seen: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lines: Option<Counts>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -220,12 +237,30 @@ pub struct Summary {
 /// Maps a stack (strace -k) to its source frames, innermost first
 pub type SymbolizeFn = dyn Fn(&[StackEntry]) -> Vec<SourceFrame>;
 
-/// For an operation decided by source frames: the rule it broke (if any), what it passed by, the site and the package
-type Decision = (Option<&'static str>, String, Option<String>, Option<String>);
+/// Who made an operation: the site (a function of the tool, `<runtime>`, `<command>`, or the file of test code), the
+/// package or program it went through, where (file:line), the function's signature, and whether it is test code
+#[derive(Clone, Debug, Default)]
+struct Who {
+    site: String,
+    via: Option<String>,
+    at: Option<String>,
+    signature: Option<String>,
+    test: bool,
+}
+
+/// An entry of the snapshot, and how many operations of the run it explained
+#[derive(Serialize, Clone, Debug)]
+pub struct SeenEntry {
+    #[serde(flatten)]
+    pub entry: Entry,
+    pub count: usize,
+}
 
 pub struct VerifyInput<'a> {
     pub config: &'a Config,
     pub lint: &'a LintResult,
+    /// The snapshot (empty when the tool has none yet)
+    pub snapshot: &'a Snapshot,
     pub hook: Vec<HookRecord>,
     pub strace: Option<StraceResult>,
     pub vars: &'a VarList,
@@ -237,12 +272,16 @@ pub struct VerifyInput<'a> {
     pub missing: Vec<String>,
     /// Maps strace -k stacks to source frames (default: the line tables of the binaries)
     pub symbolize: Option<&'a SymbolizeFn>,
+    /// The functions of a source file (default: parsed from the file on disk)
+    pub sites: Option<&'a SitesFn>,
 }
 
 pub struct Verified {
     pub findings: Vec<Finding>,
     pub captures: Vec<Capture>,
     pub summary: Summary,
+    /// The snapshot's entries, with how often each was seen
+    pub entries: Vec<SeenEntry>,
 }
 
 /// The pattern variables, in their order (the order decides which name is put back into a path)
@@ -384,13 +423,6 @@ fn unbracket(s: &str) -> String {
     s.strip_suffix(']').unwrap_or(s).to_string()
 }
 
-fn site_of(r: &HookRecord, root: &str) -> (Option<String>, Option<String>) {
-    let frames = frames_of(r);
-    let own = frames.iter().find(|f| package_of(&f.file).is_none());
-    let pkg = frames.first().and_then(|f| package_of(&f.file));
-    (own.map(|f| format!("{}:{}", relative(root, &f.file), f.line)), pkg)
-}
-
 fn frames_of(r: &HookRecord) -> Vec<Frame> {
     let mut frames = parse_stack(r.stack.as_deref().unwrap_or(""));
     if let Some(v) = &r.via {
@@ -410,6 +442,9 @@ struct State {
     captures: Vec<Capture>,
     capture_keys: HashMap<String, usize>,
     short_vars: Vec<(String, String)>,
+    /// The same with {node} (for the targets of entries: the Node that runs the tests is not named in the reports' targets,
+    /// but an entry must not depend on where it is installed)
+    entry_vars: Vec<(String, String)>,
     /// Where each distinct call is in its row's list
     finding_calls: HashMap<usize, CallIndex>,
     capture_calls: HashMap<usize, CallIndex>,
@@ -445,6 +480,16 @@ fn add_call(calls: &mut Vec<Call>, omitted: &mut usize, index: &mut HashMap<(Str
 
 type CallIndex = HashMap<(String, Option<String>, Option<String>), usize>;
 
+/// A target with the longest variable's value put back as the variable (`{tmp}/a`)
+fn shorten(vars: &[(String, String)], t: &str) -> String {
+    for (k, v) in vars {
+        if v.chars().count() > 1 && (t == v || t.starts_with(&format!("{v}/"))) {
+            return format!("{{{k}}}{}", &t[v.len()..]);
+        }
+    }
+    t.to_string()
+}
+
 fn add_example(list: &mut Vec<String>, v: Option<String>) {
     if let Some(v) = v {
         if !list.contains(&v) && list.len() < 3 {
@@ -455,12 +500,7 @@ fn add_example(list: &mut Vec<String>, v: Option<String>) {
 
 impl State {
     fn short(&self, t: &str) -> String {
-        for (k, v) in &self.short_vars {
-            if v.chars().count() > 1 && (t == v || t.starts_with(&format!("{v}/"))) {
-                return format!("{{{k}}}{}", &t[v.len()..]);
-            }
-        }
-        t.to_string()
+        shorten(&self.short_vars, t)
     }
 
     /// Adds a finding (grouped by where it happened; the targets are examples)
@@ -493,7 +533,9 @@ impl State {
             o(&f.op),
             o(&f.site),
             o(&f.pkg),
-            o(&f.origin),
+            // (a new operation is one row per entry it would add, wherever its process was started)
+            if f.entry.is_some() { String::new() } else { o(&f.origin) },
+            f.entry.as_ref().map(|e| e.target.clone()).unwrap_or_default(),
             if f.site.is_some() { String::new() } else { o(&f.process) },
             if f.site.is_some() || f.process.is_some() { String::new() } else { target.unwrap_or("").to_string() },
         ]
@@ -506,14 +548,9 @@ impl State {
 
     /// Adds the operation to the list of captures (grouped like the findings); returns the row
     fn capture_call(&mut self, mut c: Capture, op: Option<&str>, target: &str, test: Option<&str>, params: Option<String>) -> usize {
-        // Test code is grouped by file (what the tests set up is not what is reviewed); the tool's own code by line and
-        // operation
+        // Test code is grouped by file (what the tests set up is not what is reviewed); the tool's own code by function
+        // and operation
         let by_file = c.basis == "allow.tests";
-        if by_file {
-            if let Some(s) = &c.site {
-                c.site = Some(re!(r":\d+$").replace(s, "").into_owned());
-            }
-        }
         let o = |s: &Option<String>| s.clone().unwrap_or_default();
         let key = [
             c.source.to_string(),
@@ -551,10 +588,13 @@ impl State {
 pub fn verify(input: &VerifyInput) -> Result<Verified> {
     let config = input.config;
     let lint = input.lint;
+    let snapshot = input.snapshot;
     let vars = &input.vars.map;
     let root = config.root.as_str();
     let mut short_vars: Vec<(String, String)> = input.vars.list.iter().filter(|(k, _)| k != "cwd" && k != "node").cloned().collect();
     short_vars.sort_by_key(|v| std::cmp::Reverse(v.1.encode_utf16().count()));
+    let mut entry_vars: Vec<(String, String)> = input.vars.list.iter().filter(|(k, _)| k != "cwd").cloned().collect();
+    entry_vars.sort_by_key(|v| std::cmp::Reverse(v.1.encode_utf16().count()));
     let mut st = State {
         finding_calls: HashMap::new(),
         capture_calls: HashMap::new(),
@@ -563,6 +603,7 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
         captures: vec![],
         capture_keys: HashMap::new(),
         short_vars,
+        entry_vars,
     };
 
     let rel = |f: &Frame| format!("{}:{}", relative(root, &f.file), f.line);
@@ -571,11 +612,78 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
     let allowed = |a: &Allow, kind: &str, target: &str| matches_any(kind, a.get(kind), target, vars).map_err(anyhow::Error::msg);
     let own = |target: &str| input.own_paths.iter().any(|p| target == p || target.starts_with(&format!("{p}/")));
 
-    let mut covered: HashSet<usize> = HashSet::new();
-    let annotation_at = |f: &Frame, kind: &str| -> Option<usize> {
-        lint.annotations.iter().position(|a| a.kind == kind && a.file == f.file && f.line >= a.start as i64 && f.line <= a.end as i64)
+    // The functions of the tool's files, each file parsed once
+    let sites = RefCell::new(SiteCache::with(input.sites));
+    let absolute = |file: &str| if file.starts_with('/') { file.to_string() } else { util::join(&[root, file]) };
+    // The tool's code at a frame: its site (`file#function`), where (`file:line`) and the function's signature
+    let tool_at = |f: &Frame, via: Option<String>| -> Who {
+        let file = absolute(&f.file);
+        let line = f.line.max(0) as usize;
+        let mut sites = sites.borrow_mut();
+        let signature = sites.sites(&file).function_at(line).map(|x| x.signature.clone());
+        Who { site: sites.site(&file, &relative(root, &file), line), via, at: Some(rel(f)), signature, test: false }
     };
-    let annotation_name = |a: &Annotation| format!("{BASIS_ANNOTATION}{}:{}", relative(root, &a.file), a.line);
+    // Test code at a frame: by its file (what the tests set up is not what is reviewed)
+    let test_at = |f: &Frame| Who { site: relative(root, &absolute(&f.file)), via: None, at: Some(rel(f)), signature: None, test: true };
+    // Who made a hook record's operation: the innermost frame outside the packages (the tool's or the tests'), through the
+    // package of the innermost frame if it is in one
+    let js_who = |r: &HookRecord| -> Who {
+        let frames = frames_of(r);
+        let pkg = frames.first().and_then(|f| package_of(&f.file));
+        match frames.iter().find(|f| package_of(&f.file).is_none()) {
+            Some(f) if is_test(&f.file) => test_at(f),
+            Some(f) => tool_at(f, pkg),
+            None => Who { site: RUNTIME.into(), via: pkg, ..Who::default() },
+        }
+    };
+
+    // How many operations each entry explained
+    let seen = RefCell::new(vec![0usize; snapshot.entries.len()]);
+    // The verdict on an operation: the rule it broke (if any) and what it passed by
+    let judge = |who: &Who, kind: &str, target: &str| -> Result<(Option<&'static str>, String)> {
+        if who.test {
+            return Ok(if allowed(&config.allow.tests, kind, target)? { (None, "allow.tests".into()) } else { (Some("test-not-allowed"), String::new()) });
+        }
+        match snapshot.explaining(&who.site, kind, who.via.as_deref(), target, vars)? {
+            Some(i) => {
+                seen.borrow_mut()[i] += 1;
+                Ok((None, BASIS_SNAPSHOT.into()))
+            }
+            None => Ok((Some("new"), String::new())),
+        }
+    };
+    // The prefixes of the run's mkdtemp calls (the hook records the prefix): the directories they made have a random part
+    let mkdtemp_prefixes: Vec<String> = input
+        .hook
+        .iter()
+        .filter(|r| r.kind == "fs.write" && r.op.as_deref() == Some("mkdtemp"))
+        .filter_map(|r| r.target.as_deref().filter(|t| t.starts_with('/')))
+        .map(|t| shorten(&st.entry_vars, &real_dir(t)))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    // The finding of an operation that broke a rule: a new one carries the entry that would explain it
+    let finding = |st: &State, who: &Who, rule: &'static str, kind: &str, target: &str, base: Finding| -> Finding {
+        let entry = (rule == "new").then(|| Entry {
+            site: who.site.clone(),
+            kind: kind.into(),
+            via: who.via.clone(),
+            target: generalize(kind, &shorten(&st.entry_vars, target), &mkdtemp_prefixes, &config.generalize),
+            reason: None,
+        });
+        Finding {
+            rule,
+            fail: true,
+            kind: Some(kind.into()),
+            op: if entry.is_some() { None } else { base.op.clone() },
+            site: Some(who.site.clone()),
+            at: who.at.clone(),
+            pkg: who.via.clone(),
+            signature: who.signature.clone(),
+            entry,
+            ..base
+        }
+    };
 
     // --- JS hook records ---
     let mut records = input.hook.clone();
@@ -630,80 +738,30 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
                 continue;
             }
             hook_events += 1;
-            let frames = frames_of(r);
-            let first = frames.first();
-            let owns: Vec<&Frame> = frames.iter().filter(|f| package_of(&f.file).is_none() && !is_test(&f.file)).collect();
-            // Several frames of the tool can be on the stack (callbacks it passes to a package): the annotated one is the site
-            let own_frame = owns.iter().copied().find(|f| annotation_at(f, kind).is_some()).or_else(|| frames.iter().find(|f| package_of(&f.file).is_none()));
-            let pkg = first.and_then(|f| package_of(&f.file));
-            let site = if pkg.is_some() { own_frame.map(rel) } else { first.map(rel) };
+            let who = js_who(r);
             // Decide: the rule it broke (if any) and what it passed by
-            let mut rule: Option<&'static str> = None;
-            let basis: String;
-            // (only used when there is a first frame)
-            let f0 = first.cloned().unwrap_or(Frame { file: String::new(), line: 0 });
-            if allowed(&config.ignore, kind, &target)? {
-                basis = "ignore".into();
+            let (rule, basis) = if allowed(&config.ignore, kind, &target)? {
+                (None, "ignore".to_string())
             } else if let (Some(via), "net") = (&r.via, kind) {
-                basis = format!("{}{}{}", BASIS_VIA.0, via.op, BASIS_VIA.1);
-            } else if first.is_none() {
-                // Only runtime frames: a follow-up of an earlier operation (rm -r removing the children) or the runtime itself
-                let follow_up = kind == "fs.write"
-                    && list[..pos].iter().any(|&pi| {
-                        let p = &records[pi];
-                        p.kind == "fs.write" && p.target.as_deref().is_some_and(|pt| !pt.is_empty() && (target == pt || target.starts_with(&format!("{pt}/"))))
-                    });
-                if follow_up {
-                    basis = BASIS_FOLLOW_UP.into();
-                } else if allowed(&config.allow.runtime, kind, &target)? {
-                    basis = "allow.runtime".into();
-                } else {
-                    rule = Some("runtime-not-allowed");
-                    basis = String::new();
-                }
-            } else if let Some(pkg) = &pkg {
-                let a = own_frame.and_then(|f| annotation_at(f, kind));
-                if let Some(a) = a {
-                    covered.insert(a);
-                }
-                let policy = config.allow.dependencies.get(pkg);
-                if policy.is_none() || !allowed(policy.unwrap(), kind, &target)? {
-                    rule = Some("dependency-not-allowed");
-                    basis = String::new();
-                } else if a.is_some() && !matches_any(kind, Some(&lint.annotations[a.unwrap()].patterns), &target, vars).map_err(anyhow::Error::msg)? {
-                    rule = Some("outside-pattern");
-                    basis = annotation_name(&lint.annotations[a.unwrap()]);
-                } else {
-                    basis = format!("allow.dependencies.{pkg}{}", a.map(|a| format!(" + {}", annotation_name(&lint.annotations[a]))).unwrap_or_default());
-                }
-            } else if is_test(&f0.file) {
-                if allowed(&config.allow.tests, kind, &target)? {
-                    basis = "allow.tests".into();
-                } else {
-                    rule = Some("test-not-allowed");
-                    basis = String::new();
-                }
+                (None, format!("{}{}{}", BASIS_VIA.0, via.op, BASIS_VIA.1))
+            } else if frames_of(r).is_empty()
+                && kind == "fs.write"
+                && list[..pos].iter().any(|&pi| {
+                    let p = &records[pi];
+                    p.kind == "fs.write" && p.target.as_deref().is_some_and(|pt| !pt.is_empty() && (target == pt || target.starts_with(&format!("{pt}/"))))
+                })
+            {
+                // Only runtime frames, below a path written before: a follow-up of an earlier operation (rm -r removing
+                // the children)
+                (None, BASIS_FOLLOW_UP.to_string())
             } else {
-                match annotation_at(&f0, kind) {
-                    None => {
-                        rule = Some("unannotated");
-                        basis = String::new();
-                    }
-                    Some(a) => {
-                        covered.insert(a);
-                        let ann = &lint.annotations[a];
-                        basis = annotation_name(ann);
-                        if !matches_any(kind, Some(&ann.patterns), &target, vars).map_err(anyhow::Error::msg)? {
-                            rule = Some("outside-pattern");
-                        }
-                    }
-                }
-            }
+                judge(&who, kind, &target)?
+            };
             if let Some(rule) = rule {
-                let f = Finding { rule, fail: true, kind: Some(kind.into()), op: r.op.clone(), site: site.clone(), pkg: pkg.clone(), ..Default::default() };
+                let f = finding(&st, &who, rule, kind, &target, Finding { op: r.op.clone(), ..Default::default() });
                 st.report_call(f, &target, r.test.as_deref(), js_params(r));
             }
-            let c = Capture { source: "js", rule, basis, kind: kind.into(), site, pkg, ..Default::default() };
+            let c = Capture { source: "js", rule, basis, kind: kind.into(), site: Some(who.site), at: who.at, pkg: who.via, ..Default::default() };
             let row = st.capture_call(c, r.op.as_deref(), &target, r.test.as_deref(), js_params(r));
             row_of.insert(ri, row);
         }
@@ -728,6 +786,8 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
             let text = format!("{}{}", basename(&exe), script.map(|s| format!(" {s}")).unwrap_or_default());
             slice_utf16(&st.short(&text), 120)
         };
+        // The program that made a syscall, by its name (`git`): the `via` of the operations of a process without the hook
+        let program = |e: &SysEvent| basename(e.program.as_deref().unwrap_or("?"));
         let mut start_test: HashMap<i64, Option<String>> = HashMap::new();
         for r in &records {
             if r.kind == "start" {
@@ -876,6 +936,7 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
         let foreign = |f: &SourceFrame| origin(&f.file) == Origin::Own && !f.file.starts_with(&root_prefix);
         let in_test_code =
             |f: &SourceFrame| is_test(&f.file) || lint.test_code.iter().any(|(file, a, b)| *file == f.file && f.line >= *a as i64 && f.line <= *b as i64);
+        let frame = |f: &SourceFrame| Frame { file: f.file.clone(), line: f.line };
         for e0 in &strace.events {
             let mut e = e0.clone();
             // Paths as the kernel resolved them: an opened file was decoded by -y (already real); the rest is resolved here
@@ -917,87 +978,67 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
                     (!frames.is_empty()).then_some((frames, test))
                 })
             };
-            // Decide for those frames like for the JS hook's: the rule (if any), what it passed by, the site and the package
-            let mut rust_decision = |frames: &[SourceFrame], test: &Option<SourceFrame>| -> Result<Decision> {
-                let frame = |f: &SourceFrame| Frame { file: f.file.clone(), line: f.line };
-                if let Some(t) = test {
-                    let site = Some(rel(&frame(t)));
-                    return Ok(if allowed(&config.allow.tests, e.kind, &e.target)? {
-                        (None, "allow.tests".into(), site, None)
-                    } else {
-                        (Some("test-not-allowed"), String::new(), site, None)
-                    });
-                }
-                let first = &frames[0];
-                let pkg = match origin(&first.file) {
+            // Who made it, by those frames like for the JS hook's: the innermost frame of the tool's code (or of the tests'),
+            // through the crate of the innermost frame if it is in one
+            let rust_who = rust.as_ref().map(|(frames, test)| {
+                let via = match origin(&frames[0].file) {
                     Origin::Crate(c) => Some(c),
                     _ => None,
                 };
-                let owns: Vec<&SourceFrame> = frames.iter().filter(|f| origin(&f.file) == Origin::Own && !in_test_code(f)).collect();
-                if let Some(pkg) = pkg {
-                    let own_frame = owns.iter().copied().find(|f| annotation_at(&frame(f), e.kind).is_some()).or(owns.first().copied());
-                    let site = own_frame.map(|f| rel(&frame(f)));
-                    let a = own_frame.and_then(|f| annotation_at(&frame(f), e.kind));
-                    if let Some(a) = a {
-                        covered.insert(a);
-                    }
-                    let policy = config.allow.dependencies.get(&pkg);
-                    if policy.is_none() || !allowed(policy.unwrap(), e.kind, &e.target)? {
-                        return Ok((Some("dependency-not-allowed"), String::new(), site, Some(pkg)));
-                    }
-                    if let Some(a) = a {
-                        if !matches_any(e.kind, Some(&lint.annotations[a].patterns), &e.target, vars).map_err(anyhow::Error::msg)? {
-                            return Ok((Some("outside-pattern"), annotation_name(&lint.annotations[a]), site, Some(pkg)));
-                        }
-                    }
-                    let basis = format!("allow.dependencies.{pkg}{}", a.map(|a| format!(" + {}", annotation_name(&lint.annotations[a]))).unwrap_or_default());
-                    return Ok((None, basis, site, Some(pkg)));
+                let inner = frames.iter().find(|f| origin(&f.file) == Origin::Own);
+                match (test, inner) {
+                    (Some(t), _) => test_at(&frame(t)),
+                    (None, Some(f)) if in_test_code(f) => test_at(&frame(f)),
+                    (None, Some(f)) => tool_at(&frame(f), via),
+                    (None, None) => Who { site: RUNTIME.into(), via, ..Who::default() },
                 }
-                let site = Some(rel(&frame(first)));
-                if in_test_code(first) {
-                    return Ok(if allowed(&config.allow.tests, e.kind, &e.target)? {
-                        (None, "allow.tests".into(), site, None)
-                    } else {
-                        (Some("test-not-allowed"), String::new(), site, None)
-                    });
-                }
-                match annotation_at(&frame(first), e.kind) {
-                    None => Ok((Some("unannotated"), String::new(), site, None)),
-                    Some(a) => {
-                        covered.insert(a);
-                        let ann = &lint.annotations[a];
-                        let rule = (!matches_any(e.kind, Some(&ann.patterns), &e.target, vars).map_err(anyhow::Error::msg)?).then_some("outside-pattern");
-                        Ok((rule, annotation_name(ann), site, None))
-                    }
-                }
-            };
+            });
             // The hook record behind a syscall: one not matched yet if there is one (repeated writes to the same path)
             let matched = if hooked.contains(&owner) { pick(&e, owner, &confirmed_recs) } else { None };
             if rust.is_none() && !hooked.contains(&owner) && e.stack_cut {
                 cut_stacks += 1;
             }
-            let decided = match &rust {
-                Some((frames, test)) if !allowed(&config.ignore, e.kind, &e.target)? => Some(rust_decision(frames, test)?),
-                _ => None,
-            };
-            let (site, site_pkg) = match &decided {
-                Some((_, _, site, pkg)) => (site.clone(), pkg.clone()),
-                None => matched.map(|m| site_of(&records[m], root)).unwrap_or((None, None)),
-            };
-            let origin = if hooked.contains(&owner) { None } else { origin_of(p) };
-            // Without a hook record of the start: where a Rust process started it (the stacks of the spawn)
-            let origin_site = origin.and_then(|o| site_of(&records[o], root).0).or_else(|| {
-                if hooked.contains(&owner) {
-                    return None;
+            // Where a process without the hook was started: the hook record of its start, else the stacks of the spawn (a
+            // Rust process started it); else where the process that started it was started, up the tree (bwrap started by
+            // a test, then the process bwrap starts)
+            let (mut origin, mut origin_frame): (Option<usize>, Option<Frame>) = (None, None);
+            let mut cur = owner;
+            for _ in 0..64 {
+                if hooked.contains(&cur) {
+                    break;
                 }
-                p?.spawn_stacks.iter().find_map(|s| {
-                    source_frames(s)
-                        .into_iter()
-                        .flatten()
-                        .find(|f| crate::symbolize::origin(&f.file) == Origin::Own && !foreign(f))
-                        .map(|f| rel(&Frame { file: f.file, line: f.line }))
-                })
-            });
+                let q = strace.procs.get(&cur);
+                if let Some(o) = origin_of(q) {
+                    origin = Some(o);
+                    origin_frame = frames_of(&records[o]).into_iter().find(|f| package_of(&f.file).is_none());
+                    break;
+                }
+                origin_frame = q.and_then(|q| {
+                    q.spawn_stacks.iter().find_map(|s| {
+                        source_frames(s).into_iter().flatten().find(|f| crate::symbolize::origin(&f.file) == Origin::Own && !foreign(f)).map(|f| frame(&f))
+                    })
+                });
+                match q.and_then(|q| q.parent).filter(|&x| x != 0) {
+                    Some(parent) if origin_frame.is_none() => cur = parent,
+                    _ => break,
+                }
+            }
+            let origin_site = origin_frame.as_ref().map(rel);
+            // Who made it: by its own frames, by the hook record behind it, by the code that started its process (with the
+            // program in `via`), or by none of the tool's code
+            let who = if let Some(w) = &rust_who {
+                w.clone()
+            } else if let Some(m) = matched {
+                js_who(&records[m])
+            } else if hooked.contains(&owner) {
+                Who { site: RUNTIME.into(), ..Who::default() }
+            } else {
+                match &origin_frame {
+                    Some(f) if is_test(&f.file) || in_test_code(&SourceFrame { file: f.file.clone(), line: f.line }) => test_at(f),
+                    Some(f) => tool_at(f, Some(program(&e))),
+                    None => Who { site: COMMAND.into(), via: Some(program(&e)), ..Who::default() },
+                }
+            };
             let test = matched
                 .and_then(|m| records[m].test.clone())
                 .or_else(|| start_test_of(owner))
@@ -1006,57 +1047,55 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
             let test = test.as_deref();
             let base_f = Finding {
                 source: Some("strace"),
-                kind: Some(e.kind.into()),
                 op: Some(e.syscall.clone()),
                 process: Some(process.clone()),
+                origin: origin_site.clone(),
                 ..Default::default()
             };
-            let base_c = Capture { source: "strace", kind: e.kind.into(), process: Some(process.clone()), ..Default::default() };
+            let base_c = Capture { source: "strace", kind: e.kind.into(), process: Some(process.clone()), origin: origin_site.clone(), ..Default::default() };
             let op = Some(e.syscall.as_str());
-            if denied && !allowed(&config.ignore, e.kind, &e.target)? {
+            let ignored = allowed(&config.ignore, e.kind, &e.target)?;
+            if denied && !ignored {
                 let f = Finding {
                     rule: "sandbox-denied",
                     fail: true,
-                    origin: origin_site.clone(),
+                    kind: Some(e.kind.into()),
                     detail: e.errno.clone(),
-                    site: site.clone(),
-                    pkg: site_pkg.clone(),
+                    site: Some(who.site.clone()),
+                    at: who.at.clone(),
+                    pkg: who.via.clone(),
                     ..base_f
                 };
                 st.report_call(f, &e.target, test, sys_params(&e));
-                let c = Capture { rule: Some("sandbox-denied"), origin: origin_site, site, pkg: site_pkg, ..base_c };
+                let c = Capture { rule: Some("sandbox-denied"), site: Some(who.site), at: who.at, pkg: who.via, ..base_c };
                 st.capture_call(c, op, &e.target, test, sys_params(&e));
                 continue;
             }
-            if allowed(&config.ignore, e.kind, &e.target)? {
-                st.capture_call(Capture { basis: "ignore".into(), origin: origin_site, ..base_c }, op, &e.target, test, sys_params(&e));
-            } else if let Some((rule, basis, site, pkg)) = decided {
-                // A Rust process: decided by the source frames of its stack
-                if let Some(rule) = rule {
-                    st.report_call(Finding { rule, fail: true, site: site.clone(), pkg: pkg.clone(), ..base_f }, &e.target, test, sys_params(&e));
-                }
-                st.capture_call(Capture { rule, basis, site, pkg, ..base_c }, op, &e.target, test, sys_params(&e));
-            } else if let Some(m) = matched {
-                // Seen by the JS hook too: counted on that row
-                if let Some(&row) = row_of.get(&m) {
-                    if !confirmed_recs.contains(&m) {
-                        st.captures[row].confirmed += 1;
-                    }
-                }
-                confirmed_recs.insert(m);
-            } else if hooked.contains(&owner) {
-                if allowed(&config.allow.runtime, e.kind, &e.target)? {
-                    st.capture_call(Capture { basis: BASIS_RUNTIME_STRACE_ONLY.into(), ..base_c }, op, &e.target, test, sys_params(&e));
-                } else {
-                    st.report_call(Finding { rule: "strace-only", fail: true, ..base_f }, &e.target, test, sys_params(&e));
-                    st.capture_call(Capture { rule: Some("strace-only"), ..base_c }, op, &e.target, test, sys_params(&e));
-                }
-            } else if allowed(&config.allow.unhooked, e.kind, &e.target)? {
-                st.capture_call(Capture { basis: "allow.unhooked".into(), origin: origin_site, ..base_c }, op, &e.target, test, sys_params(&e));
-            } else {
-                st.report_call(Finding { rule: "unhooked-not-allowed", fail: true, origin: origin_site.clone(), ..base_f }, &e.target, test, sys_params(&e));
-                st.capture_call(Capture { rule: Some("unhooked-not-allowed"), origin: origin_site, ..base_c }, op, &e.target, test, sys_params(&e));
+            if ignored {
+                st.capture_call(Capture { basis: "ignore".into(), ..base_c }, op, &e.target, test, sys_params(&e));
+                continue;
             }
+            if rust_who.is_none() {
+                if let Some(m) = matched {
+                    // Seen by the JS hook too: counted on that row
+                    if let Some(&row) = row_of.get(&m) {
+                        if !confirmed_recs.contains(&m) {
+                            st.captures[row].confirmed += 1;
+                        }
+                    }
+                    confirmed_recs.insert(m);
+                    continue;
+                }
+            }
+            // A Rust process, an operation the JS hook did not see, or a process without the hook
+            let (rule, basis) = judge(&who, e.kind, &e.target)?;
+            let detail = (rust_who.is_none() && hooked.contains(&owner)).then(|| STRACE_ONLY.to_string());
+            if let Some(rule) = rule {
+                let f = finding(&st, &who, rule, e.kind, &e.target, Finding { detail: detail.clone(), ..base_f });
+                st.report_call(f, &e.target, test, sys_params(&e));
+            }
+            let c = Capture { rule, basis, site: Some(who.site), at: who.at, pkg: who.via, ..base_c };
+            st.capture_call(c, op, &e.target, test, sys_params(&e));
         }
     }
 
@@ -1111,43 +1150,63 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
         branches = Some(b);
     }
 
-    // Annotations not seen by the hook. With line coverage: were their lines run at all? (dynamic: only coverage can tell)
+    // Entries of the snapshot no operation matched (the tests may not have reached them)
+    let seen = seen.into_inner();
+    for (e, _) in snapshot.entries.iter().zip(&seen).filter(|(_, n)| **n == 0) {
+        let f = Finding {
+            rule: "not-seen",
+            kind: Some(e.kind.clone()),
+            site: Some(e.site.clone()),
+            pkg: e.via.clone(),
+            targets: vec![e.target.clone()],
+            detail: e.reason.clone(),
+            entry: Some(e.clone()),
+            ..Default::default()
+        };
+        st.report(f);
+    }
+    // Sinks in functions with no entry of their kind: code that may make an operation the tests never made. With line
+    // coverage: were their lines run at all? (dynamic: only coverage can tell)
     let by_file: HashMap<&str, &FileCoverage> = input.coverage.unwrap_or(&[]).iter().map(|c| (c.file.as_str(), c)).collect();
-    let executed = |a: &Annotation| -> Option<bool> {
-        let c = by_file.get(a.file.as_str())?;
-        let ls: Vec<usize> =
-            lint.sinks.iter().filter(|k| k.file == a.file && k.kind == a.kind && k.line >= a.start && k.line <= a.end).map(|k| k.line).collect();
-        Some(!c.not_loaded && ls.iter().any(|l| !c.uncovered.contains(l)))
-    };
-    for (i, a) in lint.annotations.iter().enumerate() {
-        if covered.contains(&i) {
+    for k in &lint.sinks {
+        let site = sites.borrow_mut().site(&k.file, &relative(root, &k.file), k.line);
+        // (an entry, or a new operation that will be one)
+        let new = |f: &Finding| f.rule == "new" && f.site.as_deref() == Some(&site) && f.kind.as_deref() == Some(k.kind);
+        if snapshot.entries.iter().any(|e| e.site == site && e.kind == k.kind) || st.findings.iter().any(new) {
             continue;
         }
-        let run = executed(a);
-        if a.kind == "dynamic" && run != Some(false) {
+        let run = by_file.get(k.file.as_str()).map(|c| !c.not_loaded && !c.uncovered.contains(&k.line));
+        if k.kind == "dynamic" && run != Some(false) {
             continue; // not recorded at run time; without coverage, unknown
         }
-        let site = format!("{}:{}", relative(root, &a.file), a.line);
         let f = Finding {
             rule: if run == Some(true) { "executed-unrecorded" } else { "uncovered" },
-            kind: Some(a.kind.clone()),
+            kind: Some(k.kind.to_string()),
             site: Some(site),
-            detail: Some(a.patterns.join(", ")),
+            at: Some(format!("{}:{}", relative(root, &k.file), k.line)),
+            detail: Some(k.api.clone()),
             ..Default::default()
         };
         st.report(f);
     }
 
     let mut findings = st.findings;
-    findings.sort_by(|a, b| rule_index(a.rule).cmp(&rule_index(b.rule)).then_with(|| js_cmp(a.site.as_deref().unwrap_or(""), b.site.as_deref().unwrap_or(""))));
-    // Failures first, then by what allowed them (annotations, tests, dependencies, runtime, ...)
+    findings.sort_by(|a, b| {
+        rule_index(a.rule)
+            .cmp(&rule_index(b.rule))
+            .then_with(|| js_cmp(a.site.as_deref().unwrap_or(""), b.site.as_deref().unwrap_or("")))
+            .then_with(|| a.entry.as_ref().map(Entry::key).cmp(&b.entry.as_ref().map(Entry::key)))
+    });
+    // The numbers `pawtrail accept` and `prune` take: the new operations, then the entries not seen
+    for (n, f) in findings.iter_mut().filter(|f| f.entry.is_some()).enumerate() {
+        f.number = Some(n + 1);
+    }
+    // Failures first, then by what allowed them (the snapshot, tests, ...)
     let basis_order = |c: &Capture| {
         if c.rule.is_some() {
             0
-        } else if c.basis.starts_with(BASIS_ANNOTATION) {
+        } else if c.basis == BASIS_SNAPSHOT {
             1
-        } else if c.basis.starts_with("allow.dependencies") {
-            2
         } else if c.basis == "allow.tests" {
             3
         } else {
@@ -1163,6 +1222,7 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
             .then_with(|| js_cmp(&place(a), &place(b)))
             .then_with(|| js_cmp(&a.kind, &b.kind))
     });
+    let entries: Vec<SeenEntry> = snapshot.entries.iter().zip(&seen).map(|(e, &count)| SeenEntry { entry: e.clone(), count }).collect();
     Ok(Verified {
         findings,
         captures,
@@ -1172,13 +1232,14 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
             processes: input.strace.as_ref().map_or(0, |s| s.procs.values().filter(|p| !p.sandbox).count()),
             hooked_processes: hooked.len(),
             sinks: lint.sinks.len(),
-            annotations: lint.annotations.iter().filter(|a| a.kind != "dynamic").count(),
-            covered: covered.len(),
+            entries: entries.len(),
+            entries_seen: entries.iter().filter(|e| e.count > 0).count(),
             lines,
             functions,
             branches,
             cut_stacks,
         },
+        entries,
     })
 }
 

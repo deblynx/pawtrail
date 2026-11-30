@@ -2,7 +2,7 @@
 name = "pawtrail"
 version = "0.1.0"
 edition = "2021"
-description = "Runs a tool's tests in a sandbox, records every external operation and checks them against annotations and a policy"
+description = "Runs a tool's tests in a sandbox, records every external operation and checks them against a snapshot of what the tool does"
 license = "Apache-2.0"
 repository = "https://github.com/deblynx/pawtrail"
 readme = "README.md"

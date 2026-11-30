@@ -1,0 +1,4 @@
+{"pawtrail-snapshot":1}
+{"site":"<command>","kind":"exec","via":"node","target":"{node}","reason":"node --test runs the test file in a process of its own"}
+{"site":"src/app.mts#protect","kind":"fs.write","target":"{out}/**","reason":"makes the output read-only"}
+{"site":"src/app.mts#touch","kind":"fs.write","target":"{out}/**","reason":"sets the output's times"}

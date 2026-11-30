@@ -148,11 +148,12 @@ async fn f() { std::fs::write("f", "x").unwrap(); }
     let l = pawtrail::lint_rs::lint_file("/r/src/a.rs", src);
     let lines: Vec<usize> = l.sinks.iter().map(|s| s.line).collect();
     assert_eq!(lines, [3, 5], "the sinks outside test code");
-    assert_eq!(l.issues.len(), 2, "both need an annotation");
+    assert!(l.issues.is_empty(), "a sink needs no annotation: {:?}", l.issues);
 }
 
 /// The same, nested: negations of all and any, an impl compiled for tests only; and what comes after test code is not
-/// (an extern block after a test is a sink); annotations in test code are not checked, outside they are
+/// (an extern block after a test is a sink); annotations in test code are not read, outside they are (for `pawtrail
+/// snapshot import`), and a malformed one is left out
 #[test]
 fn rust_test_code_nested_and_what_follows_it() {
     let src = r#"
@@ -175,15 +176,11 @@ fn k() { std::fs::write("k", "x").unwrap(); }
     let l = pawtrail::lint_rs::lint_file("/r/src/a.rs", src);
     let sinks: Vec<(usize, &str)> = l.sinks.iter().map(|s| (s.line, s.api.as_str())).collect();
     assert_eq!(sinks, [(14, "extern \"C\""), (16, "std::fs::write")], "the sinks outside test code");
-    let issues: Vec<String> = l.issues.iter().map(|i| format!("{}: {}", i.line, i.message)).collect();
-    assert_eq!(
-        issues,
-        [
-            r#"15: pawtrail: the reason is missing (write it after " -- ")"#,
-            "14: extern \"C\" (dynamic) has no pawtrail annotation",
-            "16: std::fs::write (fs.write) has no pawtrail annotation",
-        ]
-    );
+    assert!(l.issues.is_empty(), "{:?}", l.issues);
+    assert!(l.annotations.is_empty(), "the one in test code, and one without a reason: {:?}", l.annotations);
+    let src = src.replace("// pawtrail: fs.write {tmp}/**\nfn k", "// pawtrail: fs.write {tmp}/** -- k's\nfn k");
+    let l = pawtrail::lint_rs::lint_file("/r/src/a.rs", &src);
+    assert_eq!(l.annotations.iter().map(|a| (a.line, a.reason.as_str())).collect::<Vec<_>>(), [(15, "k's")]);
 }
 
 #[test]
@@ -330,7 +327,7 @@ import(name);
             "23 dynamic import(computed)",
         ]
     );
-    assert_eq!(issues.len(), sinks.len(), "none is annotated");
+    assert!(issues.is_empty(), "a sink needs no annotation: {issues:?}");
 }
 
 #[test]
@@ -348,16 +345,9 @@ fs.mkdirSync(p);
 fs.unlinkSync(p);
 ";
     let (_, annotations, issues) = lint_file("/r/x.mts", src);
+    // (read for `pawtrail snapshot import`; the one without a reason is left out, and nothing is a problem)
     assert_eq!(annotations.iter().map(|a| (a.line, a.start, a.end)).collect::<Vec<_>>(), [(2, 3, 6), (7, 7, 7), (8, 9, 9)]);
-    assert_eq!(
-        issues.iter().map(|i| format!("{}: {}", i.line, i.message)).collect::<Vec<_>>(),
-        [
-            r#"10: pawtrail: the reason is missing (write it after " -- ")"#,
-            "9: fs.mkdirSync (fs.write) has no pawtrail annotation",
-            "11: fs.unlinkSync (fs.write) has no pawtrail annotation",
-            "8: pawtrail: net annotation does not cover any net operation (lines 9-9)",
-        ]
-    );
+    assert!(issues.is_empty(), "{issues:?}");
 }
 
 /// An annotation on its own line covers the next code line's largest statement, over comments and blank lines between;
@@ -379,10 +369,7 @@ f(); g(
 ";
     let (_, annotations, issues) = lint_file("/r/x.mts", src);
     assert_eq!(annotations.iter().map(|a| (a.line, a.start, a.end)).collect::<Vec<_>>(), [(2, 6, 6), (7, 8, 10), (11, 14, 14)]);
-    assert_eq!(
-        issues.iter().map(|i| format!("{}: {}", i.line, i.message)).collect::<Vec<_>>(),
-        ["11: pawtrail: fs.write annotation does not cover any fs.write operation (lines 14-14)"]
-    );
+    assert!(issues.is_empty(), "{issues:?}");
 }
 
 fn file_url(p: &str) -> String {
@@ -646,8 +633,8 @@ fn summary() -> Summary {
         processes: 1,
         hooked_processes: 1,
         sinks: 2,
-        annotations: 2,
-        covered: 1,
+        entries: 2,
+        entries_seen: 1,
         lines: Some(pawtrail::verify::Counts { total: 10, covered: 9 }),
         functions: None,
         branches: None,
@@ -690,7 +677,7 @@ fn html_a_self_contained_page_with_the_data_embedded_safely() {
         missed: vec![],
     }];
     let lint = LintResult { files: vec![src], ..Default::default() };
-    let data = report::html_data(&dir.0, &summary(), &[], &captures, Some(&coverage), &lint, "1970-01-01T00:00:00.000Z", Lang::En);
+    let data = report::html_data(&dir.0, &summary(), &[], &captures, &[], Some(&coverage), &lint, "1970-01-01T00:00:00.000Z", Lang::En);
     let page = report::render_html(&data);
     assert!(page.starts_with("<!doctype html>"));
     assert!(!page.contains("<script src=") && !page.contains("<link "), "nothing loaded from elsewhere");
@@ -703,9 +690,9 @@ fn html_a_self_contained_page_with_the_data_embedded_safely() {
     assert_eq!(back["lang"], "en");
     assert!(page.contains(r#"<html lang="en">"#));
     // In Japanese: the page's language, and the texts the page shows
-    let ja = report::html_data(&dir.0, &summary(), &[], &captures, Some(&coverage), &lint, "1970-01-01T00:00:00.000Z", Lang::Ja);
+    let ja = report::html_data(&dir.0, &summary(), &[], &captures, &[], Some(&coverage), &lint, "1970-01-01T00:00:00.000Z", Lang::Ja);
     assert_eq!(ja["lang"], "ja");
-    assert_eq!(ja["text"]["rule"]["unannotated"], "注釈の無い場所から発生");
+    assert_eq!(ja["text"]["rule"]["new"], "新しい操作(スナップショットのどの項目でも説明されない)");
     assert_eq!(ja["text"]["risk"]["review"], "要確認");
     assert!(report::render_html(&ja).contains(r#"<html lang="ja">"#));
     assert!(back["files"][0]["source"].as_str().unwrap().contains("</script><script>alert"));
@@ -715,11 +702,14 @@ fn html_a_self_contained_page_with_the_data_embedded_safely() {
 #[test]
 fn comment_a_short_summary_with_a_marker_failures_first() {
     let findings = vec![Finding {
-        rule: "unannotated",
+        rule: "new",
         fail: true,
+        number: Some(1),
         kind: Some("net".into()),
         targets: strings(&["1.2.3.4:80"]),
-        site: Some("src/a.mts:3".into()),
+        site: Some("src/a.mts#f".into()),
+        at: Some("src/a.mts:3".into()),
+        entry: Some(pawtrail::snapshot::Entry { site: "src/a.mts#f".into(), kind: "net".into(), via: None, target: "1.2.3.4:80".into(), reason: None }),
         tests: strings(&["t1"]),
         count: 2,
         ..Default::default()
@@ -727,10 +717,10 @@ fn comment_a_short_summary_with_a_marker_failures_first() {
     let captures = vec![
         Capture {
             source: "js",
-            rule: Some("unannotated"),
+            rule: Some("new"),
             kind: "net".into(),
             ops: strings(&["fetch"]),
-            site: Some("src/a.mts:3".into()),
+            site: Some("src/a.mts#f".into()),
             count: 2,
             ..Default::default()
         },
@@ -750,14 +740,16 @@ fn comment_a_short_summary_with_a_marker_failures_first() {
     assert!(md.starts_with(&format!("{}\n", report::COMMENT_MARKER)));
     assert!(md.contains("❌ Failures: 1"), "{md}");
     assert!(md.contains("| Lines | 90.0% (9 / 10) |"), "{md}");
-    assert!(md.contains("| From a place with no annotation | net | `1.2.3.4:80` | `src/a.mts:3` |  | t1 | 2 |"), "{md}");
+    assert!(md.contains("### Differences from the snapshot"), "{md}");
+    assert!(md.contains("| 1 | `src/a.mts#f` (src/a.mts:3) | net |  | `1.2.3.4:80` | 1.2.3.4:80 | t1 | 2 |"), "{md}");
     assert!(md.contains("External operations of the tool (1 rows"), "{md}");
     assert!(md.encode_utf16().count() < 60_100);
     // The same in Japanese
     let md = report::comment_markdown("x", "/r", &summary(), &findings, &captures, None, Lang::Ja);
     assert!(md.contains("❌ 失敗 1 件"));
     assert!(md.contains("| 行 | 90.0%(9 / 10) |"));
-    assert!(md.contains("| 注釈の無い場所から発生 | net | `1.2.3.4:80` | `src/a.mts:3` |  | t1 | 2 |"));
+    assert!(md.contains("### スナップショットとの違い"), "{md}");
+    assert!(md.contains("| 1 | `src/a.mts#f` (src/a.mts:3) | net |  | `1.2.3.4:80` | 1.2.3.4:80 | t1 | 2 |"), "{md}");
     assert!(md.contains("ツール本体の外部操作(1 行"));
 }
 
@@ -810,7 +802,7 @@ fn reports_list_what_never_ran_and_the_exclusions_in_both_languages() {
     s.branches = Some(pawtrail::verify::Counts { total: 4, covered: 3 });
     s.cut_stacks = 2;
 
-    let md = report::markdown(&[], &s, &[], Some(&coverage), Some(&lint), "/r", Lang::En);
+    let md = report::markdown(&[], &s, &[], &[], Some(&coverage), Some(&lint), "/r", Lang::En);
     for want in [
         "- Functions: 66.7% (2 / 3), branches: 75.0% (3 / 4)",
         "force-frame-pointers=yes` so that it can follow them): 2",
@@ -823,7 +815,7 @@ fn reports_list_what_never_ran_and_the_exclusions_in_both_languages() {
     ] {
         assert!(md.contains(want), "{want}\n{md}");
     }
-    let md = report::markdown(&[], &s, &[], Some(&coverage), Some(&lint), "/r", Lang::Ja);
+    let md = report::markdown(&[], &s, &[], &[], Some(&coverage), Some(&lint), "/r", Lang::Ja);
     for want in [
         "- 関数: 66.7%(2 / 3)、分岐: 75.0%(3 / 4)",
         "でビルドすると辿れる): 2 件",
@@ -1166,7 +1158,7 @@ fn reports_small_decisions() {
         ..Default::default()
     };
     let s = summary();
-    let md = |findings: &[Finding], lang| report::markdown(findings, &s, &[], None, None, "/r", lang);
+    let md = |findings: &[Finding], lang| report::markdown(findings, &s, &[], &[], None, None, "/r", lang);
     let en = md(&[f(Some(""), Some("ENETUNREACH")), f(Some("src/a.mts:3"), None)], Lang::En);
     assert!(en.contains("| An attempt the sandbox denied (ENETUNREACH) | net |  | 1.2.3.4:80 |  |"), "{en}");
     assert!(en.contains("| started by src/a.mts:3 |"), "{en}");
@@ -1174,7 +1166,7 @@ fn reports_small_decisions() {
     assert!(!en.contains("could follow their stack"), "{en}");
     let mut cut = summary();
     cut.cut_stacks = 1;
-    assert!(report::markdown(&[], &cut, &[], None, None, "/r", Lang::En).contains("could follow their stack only part of the way"));
+    assert!(report::markdown(&[], &cut, &[], &[], None, None, "/r", Lang::En).contains("could follow their stack only part of the way"));
     let ja = report::comment_markdown("x", "/r", &s, &[f(None, Some("EROFS"))], &[], None, Lang::Ja);
     assert!(ja.contains("| サンドボックスが拒否した試み(EROFS) | net | `1.2.3.4:80` |  |"), "{ja}");
     let en = report::comment_markdown("x", "/r", &s, &[f(None, Some("EROFS"))], &[], None, Lang::En);
@@ -1310,7 +1302,7 @@ fn html_title_escaped_and_the_excluded_code() {
         missed: vec![],
     }];
     let lint = LintResult { files: vec![src], ..Default::default() };
-    let data = report::html_data(&root, &summary(), &[], &[], Some(&coverage), &lint, "1970-01-01T00:00:00.000Z", Lang::En);
+    let data = report::html_data(&root, &summary(), &[], &[], &[], Some(&coverage), &lint, "1970-01-01T00:00:00.000Z", Lang::En);
     assert_eq!(data["files"][0]["ignored"][0]["code"], "if (x) {\n  other();");
     let page = report::render_html(&data);
     assert!(page.contains("<title>pawtrail: &lt;b&gt;&amp;&quot;x</title>"), "{}", &page[..300]);

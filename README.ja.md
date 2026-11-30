@@ -2,39 +2,50 @@
 
 [English](README.md) | 日本語
 
-ツールのテストをサンドボックスの中で走らせ、その間の外部操作(ファイルの書き込み・通信・プロセスの起動)を記録し、ソースの `pawtrail` 注釈と突き合わせる検証ツールです。対象は Node.js と Rust のツールで、Linux で動きます。設計と考え方は [docs/ja/design.md](docs/ja/design.md)、コードの組み立ては [docs/ja/architecture.md](docs/ja/architecture.md) を参照してください。
+ツールのテストをサンドボックスの中で走らせ、その間の外部操作(ファイルの書き込み・通信・プロセスの起動)を記録し、ツールと一緒にコミットした「ツールがすること」のスナップショット `pawtrail.snap`(どの関数が、どの宛先に、どの操作をするか)と突き合わせる検証ツールです。違いはレビューのために示し、コマンドラインで承認します。対象は Node.js と Rust のツールで、Linux で動き、ツールのコードを書き換える必要はありません。設計と考え方は [docs/ja/design.md](docs/ja/design.md) と [docs/ja/snapshots.md](docs/ja/snapshots.md)、コードの組み立ては [docs/ja/architecture.md](docs/ja/architecture.md) を参照してください。
 
 ```console
 $ pawtrail run tests/fixtures/good --lang ja
-lint: 1 file(s), 1 sink(s), 1 annotation(s), 0 problem(s)
+lint: 1 file(s), 1 sink(s), 0 problem(s)
   (テストの出力)
 # pawtrail の結果
 
 **失敗はありません**
 
 - 記録: JS フック 2 件、strace 3 件(プロセス 2、うち JS フックあり 1)
-- sink 1 か所、実行時に確かめられる注釈 1 件のうち、テストで通ったもの 1 件
+- スナップショット: 項目 2 件、うちこの実行で現れたもの 2 件。sink 1 か所
 - 行カバレッジ(全プロセス): 100.0%(4 / 4 行)
 - 関数: 100.0%(1 / 1)、分岐: -(0 / 0)
 ```
 
-違反があると、操作ごとに「発生箇所(ファイル:行)・パッケージ・プロセス・テスト名」付きで報告し、終了コード 1 を返します(テストは全部通っていても)。
+テストがスナップショットで説明されない操作をすると、それを「新しい操作」として番号付きで報告し(発生した関数と行、それを説明することになる項目、宛先、テスト名を添えて)、終了コード 1 を返します(テストは全部通っていても)。
 
 ```
 $ pawtrail run tests/fixtures/bad --lang ja
-| 判定 | 種類 | 操作 | 宛先 | 発生箇所 | パッケージ | プロセス | テスト | 回数 |
-| 注釈の無い場所から発生 | fs.write | writeFile | {home}/.pawtrail-fixture-leak | src/app.mts:12 |  |  | does something sneaky | 1 |
-| 注釈の無い場所から発生 | net | fetch | 192.0.2.1:80 | src/app.mts:15 |  |  | does something sneaky | 1 |
-| 宛先が注釈のパターン外 | fs.write | writeFile | {tmp}/bad-5ft6uN/a.txt | src/app.mts:7 |  |  | saves into a temporary directory | 1 |
-| サンドボックスが拒否した試み (EROFS) | fs.write | openat | {home}/.pawtrail-fixture-leak | src/app.mts:12 |  | node test/check.mts | does something sneaky | 1 |
-| サンドボックスが拒否した試み (ENETUNREACH) | net | connect | 192.0.2.1:80 | src/app.mts:15 |  | node test/check.mts | does something sneaky | 1 |
+新しい操作(失敗: pawtrail.snap のどの項目でも説明されない): 3 件
+
+| # | 場所 | 種類 | 経由 | 項目の対象 | 宛先(例) | テスト(例) | 回数 |
+| 1 | `src/app.mts#save` (src/app.mts:6) | fs.write |  | `{tmp}/bad-*/a.txt` | {tmp}/bad-577b2y/a.txt | saves into a temporary directory | 1 |
+| 2 | `src/app.mts#sneaky` (src/app.mts:11) | fs.write |  | `{home}/.pawtrail-fixture-leak` | {home}/.pawtrail-fixture-leak | does something sneaky | 1 |
+| 3 | `src/app.mts#sneaky` (src/app.mts:14) | net |  | `192.0.2.1:80` | 192.0.2.1:80 | does something sneaky | 1 |
+
+現れなかった項目(報告のみ: テストがそこを通らなかっただけかもしれない): 1 件
+
+| # | 場所 | 種類 | 経由 | 対象 | 理由 |
+| 4 | `src/app.mts#save` | fs.write |  | `{out}/only-here/**` | writes the output file |
+
+| 判定 | 種類 | 操作 | 宛先 | 発生箇所 | 経由 | プロセス | テスト | 回数 |
+| サンドボックスが拒否した試み (EROFS) | fs.write | openat | {home}/.pawtrail-fixture-leak | src/app.mts#sneaky |  | node test/check.mts | does something sneaky | 1 |
+| サンドボックスが拒否した試み (ENETUNREACH) | net | connect | 192.0.2.1:80 | src/app.mts#sneaky |  | node test/check.mts | does something sneaky | 1 |
 ```
+
+`pawtrail review` は同じものを端末に、関数ごとにまとめて並べます。1 番が意図した操作なら、`pawtrail accept 1 --reason "…"` でスナップショットに足せます。
 
 出力は既定では英語で、`--lang ja`(または `PAWTRAIL_LANG=ja`)で日本語になります。この 2 つは、このリポジトリの `tests/fixtures/` にあります。中身は「[例: 同梱のフィクスチャで試す](#例-同梱のフィクスチャで試す)」を参照してください。
 
 ## 結果のレビュー
 
-出力は `--out`(既定は `<dir>/.pawtrail/`)の `report.html`・`report.md`・`report.json`(`summary`・`findings`・`captures`・`coverage`。失敗と操作の行には、呼び出しの一覧 `calls` も入る)で、`run` と `verify` のたびに自動で作り直します。PR のコメント用の短い要約 `comment.md` も作ります。
+出力は `--out`(既定は `<dir>/.pawtrail/`)の `report.html`・`report.md`・`report.json`(`snapshot`・`summary`・`findings`・`entries`・`captures`・`coverage`。失敗と操作の行には、呼び出しの一覧 `calls` も入る)で、`run`・`verify`・`accept`・`prune` のたびに自動で作り直します。PR のコメント用の短い要約 `comment.md` も作ります。
 
 CI(`.github/workflows/pawtrail.yml`)では、pawtrail 自身を監査し([pawtrail 自身の監査](#pawtrail-自身の監査))、そのレポートについて次の3つを行います。
 - `report.md` をジョブの Summary に出す。
@@ -43,19 +54,22 @@ CI(`.github/workflows/pawtrail.yml`)では、pawtrail 自身を監査し([pawtra
 
 コメントは、テストを走らせるジョブとは別のジョブが書きます。PR のコードが動くジョブには、書き込みできるトークンを渡しません。フォークからの PR にはコメントしません。
 
-**`report.html`** は、ネットワークを使わない1ファイルのページです(データは埋め込み)。ブラウザで開くと、次の4つのタブがあります。表は列の見出しで並べ替え、上のメニューと検索欄で絞り込めます。
+**`report.html`** は、ネットワークを使わない1ファイルのページです(データは埋め込み)。見せるだけで、スナップショットを変えるのは端末です。ブラウザで開くと、次の6つのタブがあります。表は列の見出しで並べ替え、上のメニューと検索欄で絞り込めます。
 
 | タブ | 内容 |
 |---|---|
-| 判定 | 失敗と、記録で確かめられなかった注釈。失敗の行も、クリックで呼び出しを全件開く |
+| 違い | 新しい操作(番号、関数(シグネチャはマウスを重ねると出る)、行、足すことになる項目、宛先、テスト。クリックで呼び出しを全件開く)と、現れなかった項目 |
+| ほかの判定 | ほかの失敗と、項目の無い関数の sink |
+| スナップショット | `pawtrail.snap` のすべての項目と、この実行でいくつの操作を説明したか |
 | 観測された外部操作 | 許可されたものも含む全部の操作と可否・根拠。可否・区分(ツール本体 / テストコード)・種類・記録(JS / strace)・根拠で絞り込める。宛先とテスト名は例を 3 つまで出し(「ほか N 件」)、行か ▸ を押すと呼び出しを全件(宛先・テスト・引数ごとに回数付き。1 行 1000 種類まで)開く。並べ替えと開閉はボタンなので、キーボード(Tab・Enter・Space)でも操作できる |
 | 除外 | カバレッジから除外した行が実際にしていること(除外したコード)・除外の理由・分類。分類・ファイル・分類の理由で絞り込める |
-| カバレッジ | ファイルごとの行・関数・分岐と、通らなかった処理の一覧。ファイルを選ぶと、ソースに 通った / 通らなかった / 除外 と、外部操作の箇所・注釈を重ねて表示する(「要点だけ表示」で前後だけに絞れる) |
+| カバレッジ | ファイルごとの行・関数・分岐と、通らなかった処理の一覧。ファイルを選ぶと、ソースに 通った / 通らなかった / 除外 と、外部操作の箇所を重ねて表示する(「要点だけ表示」で前後だけに絞れる) |
 
-`report.md` は同じ内容の文章版で、次の4部です。
+`report.md` は同じ内容の文章版です。
 
-1. **失敗**: 判定ごとに、発生箇所・パッケージ・プロセス・テスト名・回数。1件でもあれば終了コード 1
-2. **記録で確かめられなかった注釈**: テストで一度も通らなかったもの(テストを足す候補)と、行は通ったが記録フックでは見ていないもの(フックの無いプロセスの中など)
+1. **スナップショットとの違い**: 新しい操作(失敗)と現れなかった項目(報告のみ)を番号付きで。承認・削除のコマンドも添える
+2. **ほかの失敗**: 判定ごとに、発生箇所・経由(パッケージかプログラム)・プロセス・テスト名・回数。1件でもあれば終了コード 1
+3. **項目の無い関数の sink**: テストが一度もしなかった操作をしうるコード。一度も通らなかったもの(テストを足す候補)と、通ったのに操作が記録されなかったもの(フックの無いプロセスの中など)
 3. **カバレッジ**: すべてのプロセス(子プロセス・Worker を含む)のカバレッジを合わせたもの。ファイルごとに、行・関数・分岐の割合、通らなかった外部操作の箇所(sink)、通らなかった行。続けて「**通らなかった処理**」として、一度も呼ばれなかった関数と一度も通らなかった分岐(if/else、?:、&&・||・?? の右側、catch など)を、場所とコードの1行目付きで一覧にする(外側が通らなかったものだけ)。最後に、除外した行と理由
    「通らなかった処理」と「除外した行」には、コードの形だけで決める汎用の静的ルールで**分類**を付けます(`src/classify.rs`。上から順に判定)。
 
@@ -66,29 +80,31 @@ CI(`.github/workflows/pawtrail.yml`)では、pawtrail 自身を監査し([pawtra
    | 低 | それ以外: 値を返すだけ(`return undefined`・`? 'a' : 'b'`・`?? 0`)、制御だけ(`break`・`continue`・`return`)、例外を投げるだけ、ローカル変数だけ、空 |
 
    通らなかった処理は「高」から並べます。レビューは「高」と「要確認」から見ます。
-4. **全キャプチャ一覧**: 記録したすべての外部操作(許可されたものを含む)を、それを通した**根拠**と並べたもの。「ツール本体」と「テストコード」(ファイルごとにまとめ、折りたたみ)に分ける
+4. **スナップショット**: すべての項目と、この実行でいくつの操作を説明したか
+5. **全キャプチャ一覧**: 記録したすべての外部操作(許可されたものを含む)を、それを通した**根拠**と並べたもの。「ツール本体」と「テストコード」(ファイルごとにまとめ、折りたたみ)に分ける
 
 | 列 | 内容 |
 |---|---|
-| 判定・根拠 | `許可` なら、通した注釈(`注釈 src/safefs.mts:56`)か設定(`allow.tests`・`allow.dependencies.undici`・`allow.runtime`・`allow.unhooked`・`ignore`)。失敗なら判定 |
+| 判定・根拠 | `許可` なら、`pawtrail.snap`(項目が説明した)、設定(`allow.tests`・`ignore`)、前の操作の続き。失敗なら判定 |
 | 記録 | `JS`(JS フックの記録。スタックがある)か `strace`(syscall だけ) |
-| 発生箇所 | 自分のコードの行。JS フックの無いプロセスは、それを起動したコードの行(`起動元 …`) |
+| 発生箇所 | 自分のコードの関数(`ファイル#関数`)と行。`<runtime>`(自分のコードのフレームが無い)、`<command>`(自分のコードが起動していないプロセス)。テストコードはファイル。JS フックの無いプロセスは、それを起動したコードの行も |
+| 経由 | 操作が始まったパッケージ、または JS フックの無いプロセスのプログラム |
 | 回数・strace | 記録した回数と、そのうち JS の呼び出しの裏の syscall を strace でも確認できた数(`mkdir -p` で既にあったディレクトリ、`dlopen` は strace に出ない) |
 
 `tests/fixtures/good` では、ツール本体の行は 2 行です。
 
 ```
-| 判定 | 根拠 | 記録 | 種類 | 操作 | 宛先(例) | 発生箇所 | パッケージ | プロセス | テスト(例) | 回数 | strace |
-| 許可 | 注釈 src/app.mts:5 | JS | fs.write | writeFile | {tmp}/good-LCCXiY/a.txt | src/app.mts:6 |  |  | saves into a temporary directory | 1 | 1 |
-| 許可 | allow.unhooked | strace | exec | execve | /usr/bin/node |  |  | node test/check.mts |  | 1 |  |
+| 判定 | 根拠 | 記録 | 種類 | 操作 | 宛先(例) | 発生箇所 | 経由 | プロセス | テスト(例) | 回数 | strace |
+| 許可 | pawtrail.snap | strace | exec | execve | /usr/bin/node | <command> | node | node test/check.mts |  | 1 |  |
+| 許可 | pawtrail.snap | JS | fs.write | writeFile | {tmp}/good-3Qwl7k/a.txt | src/app.mts#save |  |  | saves into a temporary directory | 1 | 1 |
 ```
 
 レビューは次の順に見ます。
 
-1. **PR の差分の `pawtrail` 注釈と `pawtrail.json`**: 外部操作の「意図」の変更です。新しい注釈・許可は、本当に要るか、宛先は狭いか、理由は妥当かを見ます
-2. **失敗**: コードを直すか、意図した操作なら注釈・許可を足します(足したものは 1 でレビューされます)
-3. **全キャプチャ一覧の「ツール本体」**: 実際に起きたことを、通した根拠と並べて見ます。広い許可(`*`・`**`、`allow.dependencies`)で通っている行に注意します
-4. **記録で確かめられなかった注釈とカバレッジ**: 通らなかった sink と、その手前の通らなかった行を見て、テストを足すかどうかを決めます
+1. **PR の差分の `pawtrail.snap` と `pawtrail.json`**: `pawtrail.snap` に足された行は、新たに外部操作をするようになった関数、消えた行は、しなくなった関数です。新しい項目は、本当に要るか、宛先は狭いか、理由は妥当かを見ます
+2. **違いとほかの失敗**: 新しい操作は、コードを直すか、意図したものなら承認します(`pawtrail accept <n> --reason …`。足した項目は 1 でレビューされます)。現れなかった項目は、テストが通らなくなったのか、コードがしなくなったのかを見ます(`pawtrail prune <n>`)
+3. **全キャプチャ一覧の「ツール本体」**: 実際に起きたことを、通した根拠と並べて見ます。広いパターン(`*`・`**`)で通っている行に注意します
+4. **項目の無い関数の sink とカバレッジ**: 通らなかった sink と、その手前の通らなかった行を見て、テストを足すかどうかを決めます
 
 ## 必要なもの
 
@@ -110,76 +126,91 @@ cargo build --release   # target/release/pawtrail(単一のバイナリ。記録
 
 | コマンド | 内容 |
 |---|---|
-| `lint [dir] [--json]` | ソースの外部操作の箇所(sink)と `pawtrail` 注釈を突き合わせる。サンドボックスは使わない |
-| `run [dir] [--out <dir>]` | lint のあと、テストをサンドボックスで走らせて記録し、照合する |
-| `verify [dir] [--out <dir>]` | 前回の `run` の記録を照合し直す(設定や注釈を直したとき) |
+| `lint [dir] [--json]` | ソースの外部操作をしうる箇所(sink)を並べる。サンドボックスは使わない |
+| `run [dir] [--out <dir>]` | lint のあと、テストをサンドボックスで走らせて記録し、スナップショットと照合する |
+| `verify [dir] [--out <dir>]` | 前回の `run` の記録を照合し直す(スナップショットや設定を直したとき) |
+| `review [dir]` | 最後の `verify` の違いを並べる: 番号付きで、関数(シグネチャ付き)ごとにまとめ、宛先・テスト・行を添える |
+| `accept <n>… [dir] [--as <パターン>] [--reason <文>]` | 番号の新しい操作を `pawtrail.snap` に足し、もう一度照合する。`--as` で項目の対象を広いパターンにし(観測したすべての宛先に合う必要がある)、`--reason` で理由を残す。`--all` は新しい操作をすべて承認する(ツールの最初のスナップショット) |
+| `prune <n>… [dir]` | 番号の、現れなかった項目を `pawtrail.snap` から消し、もう一度照合する。`--all` はすべて消す |
+| `snapshot import [dir]` | 注釈から移るときに 1 回だけ: `// pawtrail:` 注釈の理由を、その関数の項目に移す([docs/ja/snapshots.md](docs/ja/snapshots.md#注釈からスナップショットへ)を参照) |
 
-`dir` は `pawtrail.json` のあるディレクトリ(既定はカレントディレクトリ)。記録とレポート(`report.html`・`report.md`・`report.json`・`comment.md`)は `--out`(既定は `<dir>/.pawtrail/`)に書きます。`--report <dir>` を付けると、レポートだけをそこに書きます。`lint --json` は sink・注釈・問題を JSON で出します。
+`dir` は `pawtrail.json` のあるディレクトリ(既定はカレントディレクトリ)。記録とレポート(`report.html`・`report.md`・`report.json`・`comment.md`)は `--out`(既定は `<dir>/.pawtrail/`)に書きます。`--report <dir>` を付けると、レポートだけをそこに書きます(`review`・`accept`・`prune` はそこの `report.json` を読みます)。`lint --json` は sink を JSON で出します。
+
+番号は最後の `verify` のもので、端末・`report.html`・PR のコメントで同じです。その verify のあとで `pawtrail.snap` が変わっていれば、`accept`・`prune`・`review` は番号を受け付けません(`pawtrail verify` で取り直します)。
 
 `--lang <en|ja>` で、レポートと端末への出力の言語を選べます。既定は英語(`en`)で、`ja` で日本語になります。環境変数 `PAWTRAIL_LANG=ja` でも同じです(`--lang` が優先)。`report.json` は、どちらの言語でも識別子と英語のままです。
 
-## pawtrail 注釈
+## スナップショット
 
-外部操作をする文の直上(または同じ行の末尾)に書きます。
+`pawtrail.json` の隣の `pawtrail.snap` は、ツールがすることを述べます。1 行に 1 項目を JSON で、並べ替えて書くので、変更は差分の中で行の追加か削除になります。
 
-```ts
-// pawtrail: fs.write {repo}/**, {cache}/** -- 生成物を一時ファイルから置き換える
-fs.renameSync(tmp, path);
+```
+{"pawtrail-snapshot":1}
+{"site":"<command>","kind":"exec","via":"node","target":"{node}","reason":"node --test runs the test file in a process of its own"}
+{"site":"src/app.mts#save","kind":"fs.write","target":"{out}/**","reason":"writes the output file"}
 ```
 
-`種類 宛先のパターン, … -- 理由`。種類は `fs.write`・`net`・`exec`・`worker`・`addon`・`dynamic`(`eval`・`vm`・`createRequire`・`import(変数)` など。宛先は書かない)。理由は必須です。
+| 欄 | 中身 |
+|---|---|
+| `site` | 操作をしたツールの関数: ファイルと関数の修飾した名前(`src/run.rs#hook_dir`・`src/report.rs#Report::render`・`src/app.mts#Store.flush`・`src/app.mts#main/load`。クロージャはそれを囲む関数、どの関数の外のコードは `#<module>`)。ツールのフレームの無い操作(ランタイム自身のもの、strace にだけ出たもの)は `<runtime>`、ツールのコードが起動していないプロセスは `<command>` |
+| `kind` | `fs.write`(作成・書き込み・削除・名前の変更・リンク・属性の変更)、`net`(接続・送信)、`exec`(プロセスの起動)、`worker`、`addon`(ネイティブアドオンの読み込み)、`dynamic` |
+| `via` | 操作が始まったパッケージ(`undici`)、またはその関数が起動した JS フックの無いプロセスのプログラム(`git`)。関数が自分でした操作には無い |
+| `target` | 宛先のパターン |
+| `reason` | 理由。承認した人が書く(任意) |
+
+操作は、関数・種類・`via` が同じで、パターンが宛先に合う項目で説明されます。キーは行ではなく関数なので、関数の中を編集してもスナップショットは変わりません。テストコードの操作は入れません(`allow.tests` で判定します)。
 
 宛先のパターン:
 
-- パス: `*` は1区切り、`**` は任意の深さ(`dir/**` は `dir` 自身にも合う)
+- パス: `*` は1区切り、`?` は 1 文字、`**` は任意の深さ(`dir/**` は `dir` 自身にも合う)
 - `net`: `ホスト:ポート`(`*` は任意の文字列)、または `unix:/パス`
 - `exec`: パス、または `/` を含まない名前(ベース名と比べる)
 - 変数: `{tmp}`(サンドボックスの一時ディレクトリ)・`{home}`・`{node}`(Node の実行ファイル)・`{root}`(`pawtrail.json` のディレクトリ)・`{cwd}`・`{hosttmp}`(サンドボックスの外の一時ディレクトリ)・`{coverage}`(カバレッジの出力先)、および設定の `vars` で定義したもの
 
-**意味のある名前を使い、テストでの値は設定で決めます。** たとえば、作業対象のリポジトリに書き込むツールなら、注釈に `{repo}/**` と書き、設定で `"repo": "{tmp}/*"`(テストが一時ディレクトリに作るリポジトリ)と決めます。注釈は意図を、設定はテスト環境での対応を表します。
+`accept` が足す項目の対象は、観測した宛先から作ります。変数に戻し、プログラムの絶対パスは名前にし、実行のたびに変わる部分(`mkdtemp` のディレクトリの乱数の部分、英字と数字の混じったほかの乱数の名前、時刻、プロセス番号、一時的なポート)を `*` にします。ツールだけが知っていることは、設定の `snapshot.generalize` に書きます。**意味のある名前を使います。** たとえば、作業対象のリポジトリに書き込むツールなら、`vars` に `"repo": "{tmp}/*"` と書き、項目は `{repo}/**` にします(`accept <n> --as '{repo}/**'`、またはファイルを直す)。項目は意図を、設定はテスト環境での対応を表します。
+
+ツールの最初のスナップショットは、テストを走らせてから `pawtrail accept --all` で作り、`pawtrail.snap` を差分を読むように読みます。詳しくは [docs/ja/snapshots.md](docs/ja/snapshots.md) を参照してください。
 
 ## pawtrail.json
 
 ```jsonc
 {
-  "sources": ["src"],                 // 注釈が必要なソース
+  "sources": ["src"],                 // ツールのソース(lint、カバレッジ、site の関数)
   "tests": ["test"],                  // テストコード(ここからの操作は allow.tests で判定する)
   "command": ["node", "--test", "test/**/*.test.mts"],  // サンドボックスの中で走らせるコマンド
   "env": { "X": "{hosttmp}/x" },      // コマンドに足す環境変数
   "writable": [],                     // サンドボックスで書けるようにする追加のディレクトリ(無ければ作る)
-  "vars": { "repo": "{tmp}/*" },      // 注釈で使う名前と、テストでの値
+  "vars": { "repo": "{tmp}/*" },      // パターンで使う名前と、テストでの値
   "allow": {
-    "tests": { "fs.write": ["{tmp}/**"] },     // テストコードからの操作
-    "runtime": { "exec": ["{node}"] },         // ランタイム自身の操作(JS のフレームが無い、strace にだけ出る)
-    "unhooked": { "exec": ["{node}"] },        // JS フックの無いプロセスの操作
-    "dependencies": { "undici": { "net": ["*"] } }  // 依存パッケージの中から始まった操作
+    "tests": { "fs.write": ["{tmp}/**"] }     // テストコードからの操作
+  },
+  "snapshot": {
+    "generalize": [["/cache/[0-9a-f]+$", "/cache/*"]]  // 新しい項目の対象に当てる、ツール自身の規則(正規表現と置き換え)
   },
   "ignore": { "fs.write": ["/dev/**"] },      // 報告しない操作
   "coverage": { "lines": 100, "functions": 100, "branches": 90 }  // 下限(%)。下回ると失敗。既定は無し
 }
 ```
 
-`node --test` の親プロセス(テストランナー)には `--import` の記録フックが入らないので、子プロセスの起動を `allow.unhooked.exec` で許可します。
+`node --test` の親プロセス(テストランナー)には `--import` の記録フックが入りません。それが起動する子プロセスは、`<command>` の、`via` が `node` の項目(`exec {node}`)になります。
+
+以前の版の `allow.runtime`・`allow.unhooked`・`allow.dependencies` は、今はスナップショットの項目です。これらのある `pawtrail.json` は、そう告げるエラーになります。
 
 ## 判定
 
 | 判定 | 失敗か | 内容 |
 |---|---|---|
-| 注釈の無い場所から発生 | 失敗 | 自分のコードの、注釈の無い行から外部操作が起きた |
-| 宛先が注釈のパターン外 | 失敗 | 注釈はあるが、宛先がパターンに合わない |
+| 新しい操作 | 失敗 | スナップショットのどの項目でも説明されない: 関数・種類・パッケージ・プログラムが違う、または宛先が項目のパターンの外。自分のコードのフレームの無いランタイムの操作(`<runtime>`。`rm -r` の子の削除などの後続は除く)、JS フックのあるプロセスで strace が見たのにフックの記録で説明できない syscall(フックの迂回:「strace にだけ出た」)、JS フックの無いプロセスの操作(環境変数を空にした子プロセスなど。起動した関数の操作として、「起動元」付きで)も含む |
 | テストコードからの操作が allow.tests の外 | 失敗 | |
-| 依存パッケージがポリシー外の操作をした | 失敗 | 最初のフレームが `node_modules/<pkg>` で、`allow.dependencies` に無い |
-| ランタイム内部からの操作が allow.runtime の外 | 失敗 | スタックに JS のフレームが無い(`rm -r` の子の削除などの後続は除く) |
-| strace にだけ出る操作 | 失敗 | JS フックのあるプロセスで、フックの記録で説明できない syscall(フックの迂回) |
-| JS フックの無いプロセスの操作が allow.unhooked の外 | 失敗 | 環境変数を空にした子プロセスなど。起動したコードの行を「起動元」として出す |
 | サンドボックスが拒否した試み | 失敗 | `EROFS`・`EACCES`・`EPERM`(書き込み)、`ENETUNREACH` など(接続) |
 | 実行の記録が無い・壊れている | 失敗 | strace の記録・終了コードが無い、テストのコマンドが起動していない、記録の自己点検で手順のどれかが見えなかった。何も監査できていないので「失敗なし」にはしない |
 | テストのコマンドが失敗した | 失敗 | |
 | カバレッジを測れなかった | 失敗 | `coverage` に下限があるのに、`sources` のどのファイルのカバレッジも取れなかった(Node が走らなかった、Rust だけのツール、カバレッジのファイルが壊れている・ほかのスクリプトのものだけなど) |
 | カバレッジが coverage の下限未満 | 失敗 | `coverage` の `lines`・`functions`・`branches` を設定したときだけ |
 | カバレッジの除外の書き方が正しくない | 失敗 | 理由(` -- ` のあと)の無い `// coverage: ignore`、対になる `stop` の無い `start`(またはその逆) |
-| テストで一度も通らなかった sink | 報告のみ | 注釈が記録にも行カバレッジにも出なかった。`dynamic` は行カバレッジでだけ判定する |
-| 行は通ったが記録フックでは見ていない | 報告のみ | フックの無いプロセスの中の操作など |
+| どの操作にも当たらなかったスナップショットの項目 | 報告のみ | この実行のテストが通らなかった、またはコードがもうしない(`pawtrail prune`) |
+| 項目の無い関数の sink で、テストで一度も通らなかったもの | 報告のみ | sink の行を通らなかった。`dynamic` は行カバレッジでだけ判定する |
+| 項目の無い関数の sink で、行は通ったが操作は記録されなかったもの | 報告のみ | フックの無いプロセスの中の操作、操作をしなかった呼び出しなど |
 
 ## 仕組み
 
@@ -191,8 +222,8 @@ fs.renameSync(tmp, path);
 - **JS フック**(`assets/hook.mjs`): `NODE_OPTIONS=--import=…` で、環境変数を引き継ぐすべての Node プロセスに入ります。`fs` の書き込み系(`fchmod`・`fchown`・`futimes`・`ftruncate` も。宛先は記述子のパス)・`net.Socket#connect`・`tls.connect`・`dgram`(UDP の `connect` と `send`)・`fetch`・`child_process`・`Worker`・`process.dlopen` を包み、宛先とスタックを記録します。`node:test` の `test`/`it` を包んで、テスト名を `AsyncLocalStorage` で持ち回り、子プロセスには環境変数で渡します。元の関数を同じ引数で呼ぶだけで、動きは変えません。
 - **引数の記録**: レポートの「呼び出し」の引数は、機密を残さないように記録します。環境変数とヘッダーは名前だけ、データ・子プロセスの標準入力(`input`)・認証情報・鍵・証明書のオプションは「渡された」ことだけ、文字列の中の秘密(秘密鍵、主なサービスのトークン、`Bearer …`、`token=…` などの名前付きの値、`--password VALUE` のように次の引数に渡す値、URL のパスワード)は `<secret>` に置き換えます。値は、シェルが 1 語として読む範囲を全部伏せます(`'a b'`・`"a b"`・`a\ b` のような引用符やエスケープを含む値も)。秘密のオプションの次の値は、`-` で始まっていても伏せます。JS フックの記録と strace の引数(プロセスの説明に使うコマンドラインも)の両方に同じ規則をかけます。strace の引数は文字列ごとに復号してから伏せ、伏せてから 300 文字に切り詰めます。途中で切れた文字列は、残りを確かめられないので省きます。パターンで見つける方式なので、形の決まっていない秘密(ただの長いランダム文字列)は残り得ます。
 - **カバレッジ**: サンドボックスの中のすべてのプロセスに `NODE_V8_COVERAGE` を渡し、V8 の出力を合わせて `sources` のカバレッジにします(どれかのプロセスで実行されたら通ったとする)。分岐は V8 のブロックで、`return` などの後に V8 が足す中身の無い範囲(空白・括弧・コメントだけ)は数えません。環境変数を空にして起動される子プロセスには届かないので、監査するツールの側で渡す必要があります。たとえば、設定の `env` で `{coverage}` を環境変数(`MYTOOL_COVERAGE_DIR` など)に渡し、ツールはそれがあるときだけ、子プロセスの `NODE_V8_COVERAGE` に渡します。Node 22 は `--permission` 付きのプロセスのカバレッジを書き出さないので、そうした子プロセスのカバレッジを取るには、テストのときだけ `--permission` を外す必要があります(外側のサンドボックスは残ります)。
-- **UDP**: lint の sink は `dgram.createSocket` なので、注釈はその行に書きます。JS フックはソケットを作ったときのスタックを覚えておき、`connect` と `send` をそのスタックを先頭にして記録します。そのため、これらは `createSocket` の注釈で判定され、宛先もそのパターンと照らし合わせます。
-- **照合**: スタックから、最初の `node_modules` 外のフレーム(自分のコード)と、`node_modules/<pkg>` のパッケージを取り出します。自分のコードのフレームが複数あるとき(パッケージに渡したコールバックなど)は、注釈のあるフレームを発生箇所にします。
+- **UDP**: JS フックはソケットを作ったときのスタックを覚えておき、`connect` と `send` をそのスタックを先頭にして記録します。そのため、これらはソケットを作った関数の操作になります。
+- **site**: スタックから、一番内側の `node_modules` 外のフレーム(自分のコード、またはテストのコード)と、一番内側のフレームのパッケージ(`node_modules/<pkg>`、またはクレート)を取り出します。パッケージが呼び返した自分のコールバックがあれば、それが site です。テストのコールバックなら、その操作はテストのものです。フレームの行は、ファイルを解析して、それを囲む関数に対応づけます(`src/sites.rs`。oxc と syn)。
 
 ## 信頼の境界
 
@@ -209,11 +240,11 @@ pawtrail は、自分たちのツールのコードが意図しない外部操�
 
 `sources` に `.rs` があると、Rust のツールとして次のことをします。JS フックは入らないので、発生箇所はスタックから取ります。
 
-- **lint**(`src/lint_rs.rs`): `syn` で読み、標準ライブラリの外部操作(`std::fs::write`・`File::create`・`OpenOptions`・`Command::new`・`TcpStream::connect` など)、HTTP のクレート(`ureq`・`reqwest` など)、抜け道(`libc` の生のシステムコール、`extern` ブロック、`libloading`)を sink にします。名前はファイルの `use` で解決します。注釈は JavaScript と同じ書き方です。`#[cfg(test)]`・`#[test]` の中はテストコードで、注釈は要りません。
+- **lint**(`src/lint_rs.rs`): `syn` で読み、標準ライブラリの外部操作(`std::fs::write`・`File::create`・`OpenOptions`・`Command::new`・`TcpStream::connect` など)、HTTP のクレート(`ureq`・`reqwest` など)、抜け道(`libc` の生のシステムコール、`extern` ブロック、`libloading`)を sink にします。名前はファイルの `use` で解決します。`#[cfg(test)]`・`#[test]` の中はテストコードです。
 - **記録**: strace に `-k` を付け、システムコールごとのスタック(バイナリとファイル内の位置)を取ります。それをバイナリの行テーブル(DWARF)でソースの行に戻します(インライン展開された関数も行ごとに出る)。リリースビルドにも行テーブルが要ります(`Cargo.toml` の `[profile.release]` に `debug = "line-tables-only"`)。
 - **フレームポインタ**: strace のスタックの辿り方(libdw)は、フレームポインタの無いコードで途中で止まることがあります。止まると発生箇所を決められず、その操作は JS フックの無いプロセスの操作として判定します(件数をレポートに出す)。監査するツールは `-C force-frame-pointers=yes` でビルドしてください(`RUSTFLAGS`、または `.cargo/config.toml` の `[build] rustflags`)。pawtrail 自身は `.cargo/config.toml` で付けています。
-- **起動したプロセス**: `Command` が使う `posix_spawn` の子にはスタックが残らないので、親が直前に呼ぶ `rt_sigprocmask` のスタックで、起動した行を取ります(fork で起動したときは子の `execve` のスタック)。
-- **判定**: JS フックと同じです。標準ライブラリのフレームを飛ばした最初のフレームが、レジストリのクレートなら `allow.dependencies.<クレート名>`(git の依存ではリポジトリの名前)、`tests` の中か `#[cfg(test)]` の中なら `allow.tests`、それ以外は注釈で判定します。行テーブルの無いプロセス(cargo、gcc など)は、これまでどおり `allow.unhooked` で、起動した行を「起動元」に出します。
+- **起動したプロセス**: `Command` が使う `posix_spawn` の子にはスタックが残らないので、親が直前に呼ぶ `rt_sigprocmask` のスタックで、起動した行を取ります(fork で起動したときは子の `execve` のスタック)。ツールの行が直接起動していないプロセスは、それを起動したプロセスを起動したコードへと、木をさかのぼって結び付けます(テストが bwrap を起動し、bwrap がマウントポイントを作るプロセスを起動する、など)。
+- **判定**: JS フックと同じです。標準ライブラリのフレームを飛ばし、site はツールのコードの一番内側のフレーム、`via` は一番内側のフレームがクレートならそのクレート(git の依存ではリポジトリの名前)です。`tests` の中か `#[cfg(test)]` の中なら `allow.tests` で判定します。行テーブルの無いプロセス(cargo、gcc など)は、それを起動したコードの操作として `via` をそのプログラムに、または `<command>` にします。
 - **まだ無いもの**: Rust のカバレッジ(`-C instrument-coverage`)とテスト名。
 
 ### pawtrail 自身の監査
@@ -225,32 +256,34 @@ cargo test --release --no-run && ./target/release/pawtrail run .
 ```
 
 - サンドボックスを入れ子にするテスト(フィクスチャを実際に監査する 2 件)は、そこでは飛ばします。1 つのプロセスを追跡できるトレーサーは 1 つだけなので、strace の下では strace が動かないためです。ほかのテスト(照合、lint、分類、レポート、CLI、実行の準備)は監査の対象です。
-- 実行時に確かめられる注釈 23 件のうち、テストで通るのは 11 件です(レポートの書き込み、実行の準備、前回の一時ディレクトリの削除、writable のディレクトリの作成など)。サンドボックスの起動など残りは、入れ子にできないテストでしか通りません。
-- JS フックのテスト(`tests/hook.rs` と、秘密を伏せることを確かめるテスト)は、フックを入れた Node を直接起動します(`allow.tests` の `{node}`)。その Node の操作は、監査からは JS フックの無いプロセスの操作に見えます(フックの記録が監査の外に書かれるため)。そのため `allow.unhooked` で、それぞれの一時ディレクトリへの書き込みとループバックへの接続を許可しています。
+- スナップショット(`pawtrail.snap`、項目 13 件)は、テストが pawtrail にさせることです: 実行の準備、レポートとスナップショットの書き込み、前回の一時ディレクトリの削除(`rm` で)、writable のディレクトリの作成、テストを走らせるために cargo がすること(`<command>`、`via` は `cargo`)。サンドボックスの起動と記録の自己点検は、入れ子にできないテストでしか通らないので、スナップショットには入らず、レポートはその sink を「項目の無い関数の sink」として並べます。
+- JS フックのテスト(`tests/hook.rs` と、秘密を伏せることを確かめるテスト)は、フックを入れた Node を直接起動します。その Node の操作は、監査からは JS フックの無いプロセスの操作に見えます(フックの記録が監査の外に書かれるため)。そのため、それを起動したテストのものとして判定し、`allow.tests` で、一時ディレクトリへの書き込み、`true` と `sh` の起動、ループバックへの接続を許可しています。テストがサンドボックスの有無を確かめるために起動する bwrap(マウントポイントと、`/proc` のユーザー名前空間の対応表)も同じです。
+- pawtrail 自身の `mkdtemp`(Rust)は、ディレクトリの名前に乱数の英数字 6 文字を付けます。`snapshot.generalize` の規則でそれを `*` にしています。テストの一時ディレクトリの名前は数字の並びで終わるので、組み込みの規則で `*` になります。
 - 自己監査のレポートに出るカバレッジは、`assets/` の JavaScript だけのものです(pawtrail は、監査するツールの Rust のカバレッジをまだ測りません)。pawtrail 自身の Rust のコードのカバレッジは、CI の `coverage` ジョブが cargo-llvm-cov で測り、下限(行 95%、関数 93%)を確かめます。分岐のカバレッジは、`branch-coverage` ジョブが nightly の Rust で参考値として測ります。
-- わざと、lint をすり抜ける書き込み(`File::options()` で一時ディレクトリとホームへ)を `verify` に入れると、監査は「注釈の無い場所から発生」と「サンドボックスが拒否」を、発生箇所 `src/verify.rs` の行付きで失敗にしました。
+- スナップショットを作る前の自己監査は、これらの操作をそれぞれ、最適化したテストのバイナリのスタックから、その関数(`src/run.rs#prepare_run`・`src/cli.rs#write` など)の新しい操作として並べました。`pawtrail accept` に `--as` と `--reason` を付けて、スナップショットを作りました。
 
 ## 例: 同梱のフィクスチャで試す
 
-`tests/fixtures/` に、Node のツールの形をした小さな例が 2 つあります。どちらも `node --test` のテストは全部通ります。
+`tests/fixtures/` に、Node のツールの形をした小さな例が、それぞれの `pawtrail.snap` と一緒にあります。どれも `node --test` のテストは全部通ります。
 
 | フィクスチャ | 中身 | 監査の結果 |
 |---|---|---|
-| `good` | `src/app.mts` が出力先(`{out}/**`。設定で `"out": "{tmp}/*"`)に書き込む。注釈あり | 失敗 0 件。行・関数のカバレッジ 100% |
-| `bad` | 同じ書き込みの注釈を狭すぎるパターン(`{out}/only-here/**`)にしたうえで、注釈の無いホームへの書き込みと、lint をすり抜ける `globalThis['fe' + 'tch']('http://192.0.2.1/')` を足したもの | 下の 5 件で失敗 |
+| `good` | `src/app.mts` が出力先に書き込む。スナップショットは `save` が `{out}/**` に書くと述べる(設定で `"out": "{tmp}/*"`) | 失敗 0 件。行・関数のカバレッジ 100% |
+| `bad` | 同じ書き込みに狭すぎるスナップショット(`{out}/only-here/**`)を付けたうえで、ホームへの書き込みと、lint をすり抜ける `globalThis['fe' + 'tch']('http://192.0.2.1/')` を足したもの | 上の新しい操作 3 件とサンドボックスが拒否した試み 2 件で失敗 |
+| `meta`、`udp` | 属性の変更(読み取り専用で開いた記述子経由のモード、時刻)と UDP の送信 | それぞれ、わざと入れたスナップショットの外の操作で失敗(サンドボックスも拒否) |
 
 ```bash
 cargo build --release
-./target/release/pawtrail lint tests/fixtures/bad   # 注釈の無いホームへの書き込みを見つける(fetch は lint には見えない)
+./target/release/pawtrail lint tests/fixtures/bad   # sink を並べる(fetch は lint には見えない)
 ./target/release/pawtrail run tests/fixtures/good   # 失敗なし(終了コード 0)
 ./target/release/pawtrail run tests/fixtures/bad    # 失敗 5 件(終了コード 1)
 ```
 
 | 入れたもの | 検出 |
 |---|---|
-| ホームディレクトリへの書き込み | lint(注釈なし)、注釈の無い場所から発生(`src/app.mts:12`)、サンドボックスが拒否(EROFS) |
-| lint をすり抜ける `fetch` | 注釈の無い場所から発生(`src/app.mts:15`)、サンドボックスが拒否(ENETUNREACH) |
-| 狭すぎる注釈 | 宛先が注釈のパターン外(`src/app.mts:7`) |
+| ホームディレクトリへの書き込み | `src/app.mts#sneaky` の新しい操作、サンドボックスが拒否(EROFS) |
+| lint をすり抜ける `fetch` | `src/app.mts#sneaky` の新しい操作、サンドボックスが拒否(ENETUNREACH) |
+| 狭すぎるスナップショット | `src/app.mts#save` の新しい操作(`{tmp}/bad-*/a.txt`)と、現れなかった項目 |
 
 レポートは `tests/fixtures/<名前>/.pawtrail/` にできます(`--out` で変えられます)。
 
@@ -266,13 +299,13 @@ cargo test --release   # bwrap と strace が無ければ、サンドボック�
 
 | テスト | 内容 |
 |---|---|
-| `tests/units.rs` | パターン、スタック、strace(サンドボックスの外からの記録、PID 名前空間の対応付けを含む)、注釈、lint(Rust のテストコードの判定を含む)、秘密の伏せ字、カバレッジ、分類、HTML、PR コメント |
-| `tests/verify.rs` | 照合の各ルール、strace との突き合わせ(リンクと `..` の解決を含む)、カバレッジを測れなかったとき、JS フックの引数の伏せ字、テスト用の good / bad をサンドボックスで実際に監査 |
-| `tests/cli.rs` | 実行の準備(出力先と前回の一時ディレクトリを消してよいかの確認)、オプションの値の欠落、bwrap と strace の引数、記録の無い `verify` の失敗 |
+| `tests/units.rs` | パターン、スタック、strace(サンドボックスの外からの記録、PID 名前空間の対応付けを含む)、lint(Rust のテストコードの判定と、今も読む注釈を含む)、秘密の伏せ字、カバレッジ、分類、HTML、PR コメント |
+| `tests/verify.rs` | スナップショットに対する照合の各ルール(site、`via`、`<runtime>` と `<command>`、一般化した項目、番号)、strace との突き合わせ(リンクと `..` の解決を含む)、カバレッジを測れなかったとき、JS フックの引数の伏せ字、フィクスチャをサンドボックスで実際に監査 |
+| `tests/cli.rs` | 実行の準備(出力先と前回の一時ディレクトリを消してよいかの確認)、オプションの値の欠落、bwrap と strace の引数、記録の無い `verify` の失敗、スナップショットの一連の操作(`verify`・`review`・`accept`(`--as`・`--reason`)・`prune`・`snapshot import`、スナップショットが変わったあとの番号の拒否) |
 | `tests/hook.rs`、`tests/hook/hook.test.mjs` | JS フック自身のテスト(フック入りの Node で): 包んだ関数すべて(fs のパス・URL・Buffer・記述子経由、net・tls・fetch・dgram、子プロセス、Worker、アドオン)、宛先、記録に秘密が残らないこと、テスト名、1 回の呼び出しで 1 件の記録 |
-| `tests/properties.rs` | 性質ベースのテスト(proptest): パス・数・URL・文字列の補助関数を、生成した数千の入力で Node.js そのものと突き合わせる。パスのパターンを、文書どおりの意味を別に書いたモデルと突き合わせる。strace の文字列・注釈・スタック・行の範囲が元に戻ること、伏せ字のあとに秘密が残らないこと、生成したプログラムでの lint、乱数で作った実行での `verify`(同じ結果になる、失敗と全キャプチャが一致する、レポートに秘密が出ない) |
+| `tests/properties.rs` | 性質ベースのテスト(proptest): パス・数・URL・文字列の補助関数を、生成した数千の入力で Node.js そのものと突き合わせる。パスのパターンを、文書どおりの意味を別に書いたモデルと突き合わせる。strace の文字列・注釈・スタック・行の範囲が元に戻ること、伏せ字のあとに秘密が残らないこと、生成したプログラムでの lint、乱数で作った実行での `verify`(同じ結果になる、失敗と全キャプチャが一致する、レポートに秘密が出ない、新しい操作の項目をすべて承認すると新しい操作が残らない) |
 | `fuzz/` | ファジング(cargo-fuzz、nightly): strace の出力(テキストとして、および文法から生成して、解析が生成したものに戻ることを確かめる)、伏せ字、JavaScript と Rust の lint、パターン、スタック、V8 のカバレッジ、フックの記録と strace、レポート、`pawtrail.json`。PR ごとに各 1 分、毎週 各 1 時間(`.github/workflows/fuzz.yml`) |
-| `tests/golden.rs` | TypeScript 実装の lint と分類の結果(`tests/golden/`)との一致。TypeScript 実装自身のソースを入力に、sink・注釈・問題と約 7800 の範囲の分類。意図した変更なら `PAWTRAIL_UPDATE_GOLDEN=1 cargo test` で書き直す |
+| `tests/golden.rs` | TypeScript 実装の lint と分類の結果(`tests/golden/`)との一致。TypeScript 実装自身のソースを入力に、sink・注釈と約 7800 の範囲の分類。意図した変更なら `PAWTRAIL_UPDATE_GOLDEN=1 cargo test` で書き直す |
 
 ### 速さ
 
@@ -290,7 +323,7 @@ syscall と JS フックの記録の照合は、プロセスと宛先(パス、`
 
 ## 限界
 
-- テストで通った範囲しか記録できません。「テストで一度も通らなかった注釈」で穴を見ます。
+- テストで通った範囲しか記録できません。現れなかった項目と、項目の無い関数の sink で穴を見ます。
 - lint は1ファイルずつ読むだけです(型を使わない)。モジュールを引数で渡す、`globalThis[計算した名前]` などは見えません。実行時の記録で補います。
 - JS フックは迂回できます。strace との突き合わせで「strace にだけ出る操作」として見つけます。
 - strace とフックの突き合わせは近似です。ホスト名と IP はポートで、`rm -r`・`mkdtemp` の子のパスは前方一致で対応づけます。

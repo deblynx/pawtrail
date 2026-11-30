@@ -76,6 +76,8 @@ pub struct SysEvent {
     /// The unwinder gave up before the end of the stack (strace prints `unexpected_backtracing_error`): the callers that
     /// would say where the operation came from may be missing
     pub stack_cut: bool,
+    /// The program the process ran at the syscall (for an execve: the one it ran before; a process can run several)
+    pub program: Option<String>,
 }
 
 /// One frame of a stack from strace -k: the binary and the offset in that file
@@ -413,7 +415,8 @@ pub fn parse_strace(text: &str, initial_cwd: &str) -> StraceResult {
             // Masked before it is cut: a cut string could no longer be read whole
             let masked = crate::util::redact_strace(&arg_text);
             let args: String = if masked.chars().count() > 300 { masked.chars().take(300).collect::<String>() + "…" } else { masked };
-            events.push(SysEvent { pid, kind, syscall: name.clone(), target, ok, errno: errno.clone(), stack: vec![], args, stack_cut: false });
+            let program = p.exe.clone().or_else(|| p.argv.as_ref().and_then(|a| a.first().cloned()));
+            events.push(SysEvent { pid, kind, syscall: name.clone(), target, ok, errno: errno.clone(), stack: vec![], args, stack_cut: false, program });
         };
         let arg = |i: usize| args.get(i);
         match name.as_str() {
@@ -431,12 +434,16 @@ pub fn parse_strace(text: &str, initial_cwd: &str) -> StraceResult {
                     if arg_text.contains("CLONE_THREAD") {
                         tgid.insert(child, pid);
                     } else {
+                        // (the child's lines can come before the clone resumes in the parent: a program it started is
+                        // kept, not replaced by the parent's)
                         let c = procs.entry(child).or_insert_with(new_proc);
                         c.parent = Some(pid);
                         c.sandbox = p.sandbox;
-                        c.cwd = p.cwd.clone();
-                        c.exe = p.exe.clone();
-                        c.argv = p.argv.clone();
+                        if c.exe.is_none() {
+                            c.cwd = p.cwd.clone();
+                            c.exe = p.exe.clone();
+                            c.argv = p.argv.clone();
+                        }
                         c.spawn_stacks.extend(thread_stack.get(&tid).cloned());
                         line_child = Some(child);
                     }
@@ -629,6 +636,26 @@ mod tests {
         );
         assert_eq!(r.procs[&102].parent, Some(100));
         assert_eq!(r.procs[&102].argv.as_ref().unwrap()[2], "x");
+    }
+
+    /// The child's execve can come before the parent's clone resumes (posix_spawn): the child keeps its program
+    #[test]
+    fn a_child_that_started_its_program_before_the_clone_resumed_keeps_it() {
+        let log = [
+            r#"1  execve("/r/tool", ["tool"], 0x0 /* 3 vars */) = 0"#,
+            r#"1  clone3({flags=CLONE_VM|CLONE_VFORK, exit_signal=SIGCHLD, stack=0x1, stack_size=0x9000}, 88 <unfinished ...>"#,
+            r#"2  execve("/usr/bin/git", ["git", "status"], 0x0 /* 3 vars */) = 0"#,
+            r#"1  <... clone3 resumed>) = 2"#,
+            r#"1  clone(child_stack=NULL, flags=SIGCHLD) = 3"#,
+        ]
+        .join("\n");
+        let r = parse_strace(&log, "/w");
+        assert_eq!(
+            (r.procs[&2].exe.as_deref(), r.procs[&2].argv.as_ref().map(|a| a[0].as_str()), r.procs[&2].parent),
+            (Some("/usr/bin/git"), Some("git"), Some(1))
+        );
+        // a child seen first at the clone has the parent's program until it starts its own
+        assert_eq!((r.procs[&3].exe.as_deref(), r.procs[&3].parent), (Some("/r/tool"), Some(1)));
     }
 
     /// File names with what the arguments' structure is made of, as strace prints them (taken from strace 6.8): a

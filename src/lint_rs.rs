@@ -1,12 +1,13 @@
 //! The lint of Rust sources: the sinks (external operations through the standard library, HTTP crates and the escape
-//! hatches), the pawtrail annotations (the same comments as in JavaScript) and the test code inside the
-//! source files (`#[cfg(test)]` and `#[test]` items, whose operations are the tests', not the tool's).
+//! hatches), the `// pawtrail:` annotations left from before the snapshot (the same comments as in JavaScript, read for
+//! `pawtrail snapshot import`) and the test code inside the source files (`#[cfg(test)]` and `#[test]` items, whose
+//! operations are the tests', not the tool's).
 //!
 //! Names are resolved through the `use` declarations of the file (`use std::fs;` then `fs::write`, `use std::process::Command`
 //! then `Command::new`); like the JavaScript lint, it reads each file on its own, without types: a function passed around
 //! or a trait method on a value is not seen, which is why the run is recorded too.
 
-use crate::lint::{annotations_of, cross_check, Annotation, Issue, Sink};
+use crate::lint::{annotations_of, Annotation, Issue, Sink};
 use proc_macro2::Span;
 use std::collections::HashMap;
 use syn::spanned::Spanned;
@@ -292,12 +293,10 @@ pub fn lint_file(file: &str, text: &str) -> RustLint {
     c.visit_file(&parsed);
     let sinks: Vec<Sink> = c.sinks.into_iter().map(|(line, kind, api)| Sink { file: file.into(), line, kind, api }).collect();
     let ends: HashMap<usize, usize> = c.ends.into_iter().map(|(l, (e, _))| (l, e)).collect();
-    // Test code needs no annotations (its operations are checked against allow.tests)
+    // The annotations (read only for `pawtrail snapshot import`), outside test code
     let in_test = |line: usize| c.test_code.iter().any(|&(a, b)| line >= a && line <= b);
-    let (annotations, ann_issues) = annotations_of(file, text, &ends);
+    let (annotations, _) = annotations_of(file, text, &ends);
     let annotations: Vec<Annotation> = annotations.into_iter().filter(|a| !in_test(a.line)).collect();
-    issues.extend(ann_issues.into_iter().filter(|i| !in_test(i.line)));
-    cross_check(file, &sinks, &annotations, &mut issues);
     RustLint { sinks, annotations, issues, test_code: c.test_code }
 }
 
@@ -350,8 +349,9 @@ mod tests {
                 "19 dynamic extern \"C\"",
             ]
         );
+        // (annotations are only read, for `pawtrail snapshot import`: a sink needs none)
         assert_eq!(r.annotations.iter().map(|a| (a.line, a.start, a.end)).collect::<Vec<_>>(), [(10, 11, 14)]);
-        assert_eq!(r.issues.len(), 5, "all but the annotated Command::new");
+        assert!(r.issues.is_empty(), "{:?}", r.issues);
         assert_eq!(r.test_code, [(23, 29)]);
     }
 }

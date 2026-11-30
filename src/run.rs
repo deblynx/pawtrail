@@ -57,7 +57,7 @@ fn remove_tree(dir: &str) {
         return;
     };
     let dir = dir.as_str();
-    // pawtrail: exec rm -- removes the temporary directory of the earlier run (see above)
+    // Removes the temporary directory of the earlier run (see above)
     let ok = Command::new("rm").args(["-rf", "--", dir]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
     if !ok {
         eprintln!("pawtrail: could not remove {dir}");
@@ -77,7 +77,7 @@ fn mkdtemp(prefix: &str) -> Result<String> {
             seed ^= seed << 17;
             s.push(CHARS[(seed % CHARS.len() as u64) as usize] as char);
         }
-        // pawtrail: fs.write {tmp}/pawtrail-tmp-*, {tmp}/pawtrail-hook-* -- the sandbox's temporary directory, the hook's directory (in the OS temporary directory: {tmp} when audited)
+        // The sandbox's temporary directory, the hook's directory (in the OS temporary directory: {tmp} when audited)
         match std::fs::create_dir(&s) {
             Ok(()) => return Ok(s),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -116,18 +116,14 @@ pub fn prepare_run(p: RunPaths, config: &Config) -> Result<RunPaths> {
         remove_tree(util::js_trim(&old));
     }
     if util::exists(&p.out) {
-        // pawtrail: fs.write ** -- the output directory given with --out (the records of the earlier run)
+        // The records of the earlier run
         std::fs::remove_dir_all(&p.out).map_err(|e| anyhow!("{}: {e}", p.out))?;
     }
-    // pawtrail: fs.write ** -- the output directory given with --out
     std::fs::create_dir_all(&p.hook)?;
-    // pawtrail: fs.write ** -- the output directory given with --out
     std::fs::create_dir_all(&p.coverage)?;
-    // pawtrail: fs.write ** -- the output directory given with --out
     std::fs::write(util::join(&[&p.out, OUT_MARK]), "pawtrail clears this directory on every run\n")?;
     let tmp = mkdtemp(&util::join(&[&util::tmp_dir(), "pawtrail-tmp-"]))?;
     let tmp = util::realpath(&tmp).unwrap_or(tmp);
-    // pawtrail: fs.write ** -- the output directory given with --out
     std::fs::write(&f, &tmp)?;
     Ok(RunPaths { tmp, ..p })
 }
@@ -135,13 +131,13 @@ pub fn prepare_run(p: RunPaths, config: &Config) -> Result<RunPaths> {
 /// Writes the hook to a directory of its own outside --out and TMPDIR, so the sandbox can read it but not change it
 fn hook_dir() -> Result<String> {
     let dir = mkdtemp(&util::join(&[&util::tmp_dir(), "pawtrail-hook-"]))?;
-    // pawtrail: fs.write {tmp}/pawtrail-hook-*/hook.mjs -- the hook, for the sandbox to load
+    // The hook, for the sandbox to load
     std::fs::write(util::join(&[&dir, "hook.mjs"]), HOOK_SOURCE)?;
     Ok(util::realpath(&dir).unwrap_or(dir))
 }
 
 fn have(cmd: &str) -> bool {
-    // pawtrail: exec sh -- checks that bwrap and strace are installed
+    // Checks that bwrap and strace are installed
     Command::new("sh").args(["-c", &format!("command -v {cmd}")]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
@@ -214,9 +210,8 @@ pub fn probe_paths(p: &RunPaths) -> RunPaths {
 /// Runs the probe in the sandbox, as the tests will run (`with_node`: for a tool with JavaScript sources)
 pub fn run_probe(config: &Config, p: &RunPaths, vars: &Vars, with_node: bool) -> Result<()> {
     let pp = probe_paths(p);
-    // pawtrail: fs.write ** -- the probe's records, in the output directory given with --out
+    // The probe's records, in the output directory given with --out
     std::fs::create_dir_all(&pp.hook)?;
-    // pawtrail: fs.write ** -- the probe's records, in the output directory given with --out
     std::fs::create_dir_all(&pp.coverage)?;
     let exe = std::env::current_exe()?.to_string_lossy().into_owned();
     let mut command = vec![exe, "__probe".to_string()];
@@ -273,31 +268,31 @@ pub fn probe(with_node: bool) -> i32 {
     use std::os::unix::fs::PermissionsExt;
     let tmp = std::env::var("TMPDIR").unwrap_or_else(|_| "/tmp".into());
     let (file, moved) = (util::join(&[&tmp, PROBE_FILE]), util::join(&[&tmp, PROBE_MOVED]));
-    // pawtrail: fs.write {tmp}/pawtrail-probe-* -- the recording self-check: a write
+    // A write
     let _ = std::fs::write(&file, "x");
-    // pawtrail: fs.write {tmp}/pawtrail-probe-* -- the recording self-check: a mode
+    // A mode
     let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
     if let Ok(f) = std::fs::File::open(&file) {
         let _ = f.set_permissions(std::fs::Permissions::from_mode(0o644));
     }
-    // pawtrail: fs.write {tmp}/pawtrail-probe-* -- the recording self-check: a rename
+    // A rename
     let _ = std::fs::rename(&file, &moved);
-    // pawtrail: fs.write {tmp}/pawtrail-probe-* -- the recording self-check: a removal
+    // A removal
     let _ = std::fs::remove_file(&moved);
-    // pawtrail: fs.write /pawtrail-probe-denied -- the recording self-check: a write the sandbox denies
+    // A write the sandbox denies
     let _ = std::fs::write(PROBE_DENIED, "x");
-    // pawtrail: net 127.0.0.1:9 -- the recording self-check: a connection (refused, nothing listens)
+    // A connection (refused, nothing listens)
     let _ = std::net::TcpStream::connect(PROBE_TARGET);
-    // pawtrail: net 127.0.0.1:* -- the recording self-check: a datagram
+    // A datagram
     if let Ok(s) = std::net::UdpSocket::bind("127.0.0.1:0") {
         let _ = s.send_to(b"x", PROBE_TARGET);
     }
     let status = if with_node {
         let script = format!("require('fs').writeFileSync(process.env.TMPDIR + '/{PROBE_JS}', 'x')");
-        // pawtrail: exec node -- the recording self-check: Node with the JS hook, which writes a file
+        // Node with the JS hook, which writes a file
         Command::new("node").args(["-e", &script]).status()
     } else {
-        // pawtrail: exec true -- the recording self-check: a started process
+        // A started process
         Command::new("true").status()
     };
     i32::from(status.is_err())
@@ -316,7 +311,7 @@ pub fn run_sandboxed(config: &Config, p: &RunPaths, vars: &Vars, stacks: bool) -
     for w in &config.writable {
         let d = expand(w, vars).map_err(anyhow::Error::msg)?;
         if !util::exists(&d) {
-            // pawtrail: fs.write ** -- the writable directories of pawtrail.json that do not exist yet
+            // The writable directories of pawtrail.json that do not exist yet
             std::fs::create_dir_all(&d).map_err(|e| anyhow!("writable {d}: {e}"))?;
         }
         let d = util::realpath(&d).unwrap_or(d);
@@ -325,9 +320,9 @@ pub fn run_sandboxed(config: &Config, p: &RunPaths, vars: &Vars, stacks: bool) -
         }
     }
     let dir = hook_dir()?;
-    // pawtrail: exec strace -- strace, which runs the sandbox (bwrap) that runs the audited tests
+    // Strace, which runs the sandbox (bwrap) that runs the audited tests
     let status = Command::new("strace").args(sandbox_args(config, p, vars, &util::join(&[&dir, "hook.mjs"]), stacks)?).status();
-    // pawtrail: fs.write {tmp}/pawtrail-hook-* -- the hook's directory, after the run
+    // The hook's directory, after the run
     let _ = std::fs::remove_dir_all(&dir);
     Ok(status?.code().map_or(1, |c| c as i64))
 }

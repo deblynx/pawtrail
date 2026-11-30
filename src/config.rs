@@ -1,4 +1,5 @@
-//! pawtrail.json: what to lint, how to run the tests, and what is allowed besides the annotated sites.
+//! pawtrail.json: what to lint, how to run the tests, what the test code may do, and how targets are generalized for the
+//! snapshot (what the tool itself does is in pawtrail.snap: see snapshot.rs).
 
 use crate::patterns::{is_kind, KINDS};
 use crate::util;
@@ -11,9 +12,6 @@ pub type Allow = HashMap<String, Vec<String>>;
 #[derive(Default, Clone)]
 pub struct Policy {
     pub tests: Allow,
-    pub runtime: Allow,
-    pub unhooked: Allow,
-    pub dependencies: HashMap<String, Allow>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -36,6 +34,8 @@ pub struct Config {
     pub allow: Policy,
     pub ignore: Allow,
     pub coverage: CoverageMin,
+    /// `snapshot.generalize`: the tool's rules for its targets, applied after the built-in ones
+    pub generalize: crate::snapshot::Rules,
 }
 
 pub const CONFIG_FILE: &str = "pawtrail.json";
@@ -91,13 +91,32 @@ fn coverage_of(v: Option<&Value>) -> Result<CoverageMin> {
     Ok(out)
 }
 
+/// `snapshot`: `{ "generalize": [[regex, replacement], ...] }`
+fn generalize_of(v: Option<&Value>) -> Result<crate::snapshot::Rules> {
+    let mut out = vec![];
+    let Some(m) = object(v, "snapshot")? else { return Ok(out) };
+    for k in m.keys() {
+        if k != "generalize" {
+            bail!("{CONFIG_FILE}: unknown field \"snapshot.{k}\"");
+        }
+    }
+    let bad = || anyhow!("{CONFIG_FILE}: snapshot.generalize must be a list of [regex, replacement]");
+    for rule in m.get("generalize").map(|g| g.as_array().ok_or_else(bad)).transpose()?.into_iter().flatten() {
+        let pair = rule.as_array().filter(|p| p.len() == 2).ok_or_else(bad)?;
+        let (Some(re), Some(to)) = (pair[0].as_str(), pair[1].as_str()) else { return Err(bad()) };
+        let re = regex::Regex::new(re).map_err(|e| anyhow!("{CONFIG_FILE}: snapshot.generalize: {e}"))?;
+        out.push((re, to.to_string()));
+    }
+    Ok(out)
+}
+
 pub fn load_config(dir: &str) -> Result<Config> {
     let root = util::resolve(&[dir]);
     let file = util::join(&[&root, CONFIG_FILE]);
     let text = std::fs::read_to_string(&file).map_err(|e| anyhow!("{file}: {e}"))?;
     let raw: Value = serde_json::from_str(&text).map_err(|e| anyhow!("{file}: {e}"))?;
     let raw = raw.as_object().ok_or_else(|| anyhow!("{CONFIG_FILE}: must be an object"))?;
-    const KNOWN: [&str; 10] = ["$comment", "sources", "tests", "command", "env", "writable", "vars", "allow", "ignore", "coverage"];
+    const KNOWN: [&str; 11] = ["$comment", "sources", "tests", "command", "env", "writable", "vars", "allow", "ignore", "coverage", "snapshot"];
     for k in raw.keys() {
         if !KNOWN.contains(&k.as_str()) {
             bail!("{CONFIG_FILE}: unknown field \"{k}\"");
@@ -107,13 +126,15 @@ pub fn load_config(dir: &str) -> Result<Config> {
     let empty = Map::new();
     let a = a.unwrap_or(&empty);
     for k in a.keys() {
-        if !["tests", "runtime", "unhooked", "dependencies"].contains(&k.as_str()) {
+        if ["runtime", "unhooked", "dependencies"].contains(&k.as_str()) {
+            bail!(
+                "{CONFIG_FILE}: allow.{k} is now part of the snapshot ({}): remove it, run the tests, then `pawtrail accept --all` (docs/snapshots.md)",
+                crate::snapshot::SNAPSHOT_FILE
+            );
+        }
+        if k != "tests" {
             bail!("{CONFIG_FILE}: unknown field \"allow.{k}\"");
         }
-    }
-    let mut deps = HashMap::new();
-    for (pkg, v) in object(a.get("dependencies"), "allow.dependencies")?.into_iter().flatten() {
-        deps.insert(pkg.clone(), allow(Some(v), &format!("allow.dependencies.{pkg}"))?);
     }
     let command = strings(raw.get("command"), "command")?;
     if command.is_empty() {
@@ -126,12 +147,8 @@ pub fn load_config(dir: &str) -> Result<Config> {
         env: string_map(raw.get("env"), "env")?,
         writable: strings(raw.get("writable"), "writable")?,
         vars: string_map(raw.get("vars"), "vars")?,
-        allow: Policy {
-            tests: allow(a.get("tests"), "allow.tests")?,
-            runtime: allow(a.get("runtime"), "allow.runtime")?,
-            unhooked: allow(a.get("unhooked"), "allow.unhooked")?,
-            dependencies: deps,
-        },
+        allow: Policy { tests: allow(a.get("tests"), "allow.tests")? },
+        generalize: generalize_of(raw.get("snapshot"))?,
         ignore: allow(raw.get("ignore"), "ignore")?,
         coverage: coverage_of(raw.get("coverage"))?,
         root,

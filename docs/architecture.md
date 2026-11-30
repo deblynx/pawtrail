@@ -6,13 +6,14 @@ How the code is put together, for those who change it. For what pawtrail does an
 
 ## The whole
 
-pawtrail is one Rust binary (`src/main.rs` calls `cli::run`). Its three commands are three lengths of one pipeline:
+pawtrail is one Rust binary (`src/main.rs` calls `cli::run`). Its commands `lint`, `run` and `verify` are three lengths of one pipeline; `review`, `accept`, `prune` and `snapshot import` work on the snapshot and the last verify's `report.json`:
 
 ```mermaid
 flowchart LR
   subgraph lint["lint"]
-    L1["lint.rs / lint_rs.rs<br/>sinks and annotations"]
+    L1["lint.rs / lint_rs.rs<br/>sinks"]
   end
+  S["pawtrail.snap<br/>(accept, prune, snapshot import)"]
   subgraph run["run (lint, then)"]
     R1["run.rs<br/>strace → bwrap → the tests"]
     H["assets/hook.mjs<br/>in every Node.js process"]
@@ -26,7 +27,7 @@ flowchart LR
   subgraph verify["verify (run, then; or alone)"]
     V1["strace.rs, stack.rs, symbolize.rs<br/>read the records"]
     V2["coverage.rs, classify.rs<br/>coverage, classification"]
-    V3["verify.rs<br/>findings and captures"]
+    V3["verify.rs, sites.rs, snapshot.rs<br/>findings and captures"]
     V4["report.rs + assets/report/<br/>report.md, comment.md, report.json, report.html"]
   end
   L1 --> R1
@@ -39,6 +40,7 @@ flowchart LR
   O3 --> V2
   O4 --> V3
   L1 --> V3
+  S --> V3
   V1 --> V3
   V2 --> V3
   V3 --> V4
@@ -46,16 +48,19 @@ flowchart LR
 
 - `lint` reads the sources and stops there.
 - `run` deletes the output directory, starts the tests in the sandbox under strace, writes the records, and goes on to `verify`.
-- `verify` reads the records of an earlier `run` again; nothing it does needs the sandbox. Changing the annotations or `pawtrail.json` and running `verify` shows the effect without running the tests again.
+- `verify` reads the records of an earlier `run` again; nothing it does needs the sandbox. Changing `pawtrail.snap` or `pawtrail.json` and running `verify` shows the effect without running the tests again.
+- `accept` and `prune` change `pawtrail.snap` by the numbers in the last `report.json` (refused once the snapshot has changed since: `report.json` keeps its fingerprint), then go on to `verify`. `review` prints the differences of the last `report.json`. `snapshot import` carries the reasons of `// pawtrail:` annotations to the entries (once, when moving from annotations).
 
 ## Modules
 
 | Module | Role | Uses |
 |---|---|---|
-| `cli` | The command line: options, the order of the steps, writing the reports, the exit code (0 passed, 1 problems or failures, 2 errors) | almost everything |
-| `config` | `pawtrail.json`: what to lint, the command, `env`, `writable`, `vars`, `allow`, `ignore`, `coverage` | `patterns` |
+| `cli` | The command line: options, the order of the steps, writing the reports, `review`, `accept`, `prune`, `snapshot import`, the exit code (0 passed, 1 problems or failures, 2 errors) | almost everything |
+| `config` | `pawtrail.json`: what to lint, the command, `env`, `writable`, `vars`, `allow.tests`, `ignore`, `coverage`, `snapshot.generalize` | `patterns`, `snapshot` |
+| `snapshot` | `pawtrail.snap`: the entries (site, kind, via, target, reason), reading and writing the file, which entry explains an operation, and generalizing a target into an entry's pattern | `patterns` |
+| `sites` | The function a source line is in, by its qualified name (`file#Type::method`, `file#Class.method`, `file#outer/inner`, `<module>`), with oxc and syn: the key of the entries | `ast` |
 | `patterns` | Target patterns (`*`, `**`, `host:port`, `unix:/path`, base names for `exec`) and the variables (`{tmp}`, `{home}`, ...) | |
-| `lint` | The sinks and annotations of JavaScript and TypeScript, and the problems (a sink without an annotation, an annotation without a sink or a reason) | `ast`, `lint_rs` |
+| `lint` | The sinks of JavaScript and TypeScript (and the `// pawtrail:` annotations left from before the snapshot, read for `snapshot import`) | `ast`, `lint_rs` |
 | `ast` | A flat syntax tree from oxc, shaped like the TypeScript compiler's (the first implementation used it; its results are `tests/golden/`) | |
 | `lint_rs` | The same for Rust, with `syn`: the standard library's external operations, HTTP crates, loopholes, and what counts as test code | |
 | `run` | Prepares the output directory (and refuses to delete anything else), builds the strace and bwrap command line, writes the hook, runs the tests | `config`, `strace` |
@@ -64,7 +69,7 @@ flowchart LR
 | `symbolize` | Maps the stacks of strace `-k` (binary + offset) to source lines with the binary's line tables (DWARF, addr2line), and tells your code, crates and the standard library apart | `strace` |
 | `coverage` | Line, function and branch coverage from V8's output (`NODE_V8_COVERAGE`), and the `// coverage: ignore` exclusions | |
 | `classify` | The classification (high / check / low) of code that never ran and of exclusions, by the shape of the code | `ast`, `coverage` |
-| `verify` | The check itself: joins the hook's records, strace's records, the annotations and the policy into findings (`Finding`) and the list of everything captured (`Capture`); the rules (`RULES`) | most of the above |
+| `verify` | The check itself: joins the hook's records, strace's records, the snapshot and the policy into findings (`Finding`, the new operations numbered with the entry each would add) and the list of everything captured (`Capture`); the rules (`RULES`) | most of the above |
 | `report` | `report.md`, `comment.md`, and the data and page of `report.html` | `verify`, `coverage`, `classify` |
 | `lang` | The language of the reports and of the output (English, or Japanese with `--lang ja`) | |
 | `util` | Helpers that behave like the Node.js functions the reports were first written with (paths, number formatting, string comparison), and hiding secrets in arguments (`redact`) | |
@@ -88,18 +93,18 @@ Two files in `assets/` are embedded in the binary with `include_str!`:
 | `exit-code` | `run` | The exit code of the test command |
 | `tmpdir` | `run` | Where the sandbox's `TMPDIR` was (in the OS's temporary directory), so that `verify` can expand `{tmp}` and the next `run` can delete it |
 | `report.md`, `comment.md`, `report.html` | `run`, `verify` | The reports, in the language of `--lang` |
-| `report.json` | `run`, `verify` | `summary`, `findings`, `captures`, `coverage`. Identifiers (rule ids, settings) and English, whatever the language |
+| `report.json` | `run`, `verify` | `snapshot` (the fingerprint of the `pawtrail.snap` it was compared with), `summary`, `findings`, `entries` (the snapshot, with how often each entry was seen), `captures`, `coverage`. Identifiers (rule ids, settings) and English, whatever the language. `review`, `accept` and `prune` read it |
 
 The records written inside the sandbox (`hook/`, `coverage/`) can be changed by the code under audit; `strace.log`, `exit-code` and `tmpdir` cannot. So the verdicts rest on strace's record, and the hook's records only add stacks and test names (see "Protecting the records" in the README).
 
 ## Inside `verify`
 
 1. Read the records: strace's operations per process (`strace`), the hook's records (`read_hook_logs`), the coverage (`coverage`, then `classify`).
-2. For each hook record: find the first frame of your code and the package (`stack`), decide which rule it breaks or what allows it (an annotation at that line, `allow.tests`, `allow.dependencies`, `allow.runtime`, `ignore`), and match it with the syscall behind it in strace's record. The matching uses indexes by process and target, so that it stays linear.
-3. For each strace operation that no hook record explains: in a process with the hook, a failure ("seen only by strace") unless `allow.runtime` allows it; in a process without the hook, judge it by the stack (Rust: `symbolize`) or by `allow.unhooked`, with the line that started the process as "started by".
+2. For each hook record: who made it (`Who`): the innermost frame outside the packages, mapped to its function (`sites`), with the package of the innermost frame as `via`; test code by its file. Then decide: `ignore`, a connection inside a call judged already (`fetch`), a follow-up of an earlier write (`rm -r`), `allow.tests` for test code, else an entry of the snapshot that explains it, or a new operation; and match it with the syscall behind it in strace's record. The matching uses indexes by process and target, so that it stays linear.
+3. For each strace operation that no hook record explains: in a Rust process, who made it by its stack (`symbolize`); in a process with the hook, `<runtime>` (seen only by strace); in a process without the hook, the function that started the process (from the hook's record of the start or the spawn's stack), or `<command>`, with the program as `via`. Then the same decision.
 4. Attempts the sandbox denied (`EROFS`, `ENETUNREACH`, ...), missing records, a failed test command, coverage floors and malformed exclusions become findings too.
-5. Annotations no record confirmed become reported-only findings.
-6. Sort: findings by the order of `RULES`; captures by failure, then by what allowed them.
+5. Entries that explained nothing, and sinks in functions with no entry of their kind (by coverage: never reached, or reached without a record), become reported-only findings.
+6. Sort: findings by the order of `RULES`, then by site; number the new operations, then the entries not seen; captures by failure, then by what allowed them. A new operation's entry has its target generalized (`snapshot::generalize`, with the prefixes of the run's `mkdtemp` calls).
 
 ## Where to change what
 
@@ -108,10 +113,12 @@ The records written inside the sandbox (`hook/`, `coverage/`) can be changed by 
 | recognize a new sink in JavaScript | `lint.rs` (the static sink), `assets/hook.mjs` (the runtime record), and `verify.rs` if the new kind needs its own matching with strace |
 | recognize a new sink in Rust | `lint_rs.rs` |
 | add a verdict | `RULES` in `verify.rs` (id, English, Japanese), where it is decided in `verify.rs`, and the verdict tables of both READMEs |
+| change how a function is named in a site | `sites.rs`, and the table of sites in `docs/snapshots.md` (both languages) |
+| change what an entry's target is made of | `generalize` in `snapshot.rs`, and "Targets" in `docs/snapshots.md` (both languages) |
 | add or change a text of the reports | `report.rs` with `Lang::pick`, `assets/report/report.js` with `t(en, ja)`: always both languages |
 | change the sandbox | `run.rs` (`sandbox_args`), and "How it works" and "Trust boundary" in both READMEs |
 
-Every external operation in pawtrail's own code needs a `pawtrail` annotation: CI runs `pawtrail lint .` and the self-audit (`pawtrail run .`).
+A new external operation in pawtrail's own code is a new entry of its own `pawtrail.snap`: the self-audit in CI (`pawtrail run .`) fails until it is accepted (`pawtrail accept`) and `pawtrail.snap` is committed with the change.
 
 ## Tests
 

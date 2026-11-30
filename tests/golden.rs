@@ -29,11 +29,13 @@ fn update() -> bool {
 fn lint_row(rel: &str) -> Value {
     let file = format!("{}/tests/{rel}", common::root());
     let (sinks, annotations, issues) = lint_file(&file, &std::fs::read_to_string(&file).unwrap());
+    // (the TypeScript lint also listed sinks without an annotation as problems; the snapshot replaced that check, and the
+    // golden file no longer has them)
+    assert!(issues.is_empty(), "{rel}: {issues:?}");
     json!({
         "file": rel,
         "sinks": sinks.iter().map(|s| json!([s.line, s.kind, s.api])).collect::<Vec<_>>(),
         "annotations": annotations.iter().map(|a| json!([a.line, a.kind, a.patterns, a.reason, a.start, a.end])).collect::<Vec<_>>(),
-        "issues": issues.iter().map(|i| json!([i.line, i.message])).collect::<Vec<_>>(),
     })
 }
 

@@ -12,7 +12,7 @@ Use GitHub's private vulnerability reporting: open the repository's **Security**
 
 ## What pawtrail is for, and what it is not
 
-pawtrail finds **unintended** external operations of your own code: writes, connections and started processes that its annotations and its policy do not allow. It runs the tests of a tool in a sandbox (bubblewrap), records them with strace and, for Node.js, a JavaScript hook, and checks the records against the annotations.
+pawtrail finds **unintended** external operations of your own code: writes, connections and started processes that its snapshot (`pawtrail.snap`) and its policy do not allow. It runs the tests of a tool in a sandbox (bubblewrap), records them with strace and, for Node.js, a JavaScript hook, and checks the records against the snapshot.
 
 It is **not an isolation environment for untrusted code**. Inside the sandbox:
 
@@ -27,7 +27,7 @@ What counts as a vulnerability here, for example:
 
 - An operation that the sandbox should have stopped (a write outside the writable directories, a connection outside the loopback) succeeds.
 - The code under audit can change strace's record, the exit status or the location of the temporary directory, so that pawtrail reports no failure.
-- An operation is reported as allowed although no annotation or setting allows it.
+- An operation is reported as allowed although no entry of the snapshot and no setting allows it.
 - `run` deletes something other than its own output directory and its own previous temporary directory.
 - A secret that the redaction rules cover (see "Recording the arguments" in the README) is left in a report.
 

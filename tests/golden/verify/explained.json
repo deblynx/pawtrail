@@ -1,0 +1,103 @@
+{
+  "findings": [
+    {
+      "rule": "not-seen",
+      "fail": false,
+      "number": 1,
+      "kind": "net",
+      "targets": [
+        "*"
+      ],
+      "site": "src/a.mts#c",
+      "entry": {
+        "site": "src/a.mts#c",
+        "kind": "net",
+        "via": "undici",
+        "target": "*",
+        "reason": "r"
+      },
+      "pkg": "undici",
+      "tests": [],
+      "count": 1,
+      "detail": "r"
+    },
+    {
+      "rule": "not-seen",
+      "fail": false,
+      "number": 2,
+      "kind": "exec",
+      "targets": [
+        "git"
+      ],
+      "site": "src/a.mts#s",
+      "entry": {
+        "site": "src/a.mts#s",
+        "kind": "exec",
+        "target": "git",
+        "reason": "r"
+      },
+      "tests": [],
+      "count": 1,
+      "detail": "r"
+    }
+  ],
+  "captures": [
+    {
+      "source": "js",
+      "basis": "pawtrail.snap",
+      "kind": "fs.write",
+      "site": "src/a.mts#w",
+      "at": "src/a.mts:10",
+      "ok": true,
+      "ops": [
+        "writeFile"
+      ],
+      "targets": [
+        "{tmp}/out/a"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "{tmp}/out/a",
+          "params": "writeFile()",
+          "count": 1
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "hookEvents": 1,
+    "straceEvents": 0,
+    "processes": 0,
+    "hookedProcesses": 1,
+    "sinks": 1,
+    "entries": 3,
+    "entriesSeen": 1
+  },
+  "entries": [
+    {
+      "site": "src/a.mts#w",
+      "kind": "fs.write",
+      "target": "{tmp}/out/**",
+      "reason": "r",
+      "count": 1
+    },
+    {
+      "site": "src/a.mts#c",
+      "kind": "net",
+      "via": "undici",
+      "target": "*",
+      "reason": "r",
+      "count": 0
+    },
+    {
+      "site": "src/a.mts#s",
+      "kind": "exec",
+      "target": "git",
+      "reason": "r",
+      "count": 0
+    }
+  ]
+}

@@ -6,7 +6,7 @@ use crate::coverage::{line_ranges, FileCoverage};
 use crate::lang::Lang;
 use crate::lint::LintResult;
 use crate::util::{basename, js_cmp, relative, to_fixed1};
-use crate::verify::{basis_text, rule_text, Capture, Finding, Summary, RULES};
+use crate::verify::{basis_text, detail_text, rule_text, Capture, Finding, SeenEntry, Summary, RULES};
 use serde_json::{json, Map, Value};
 
 fn pct(n: usize, d: usize) -> String {
@@ -54,20 +54,101 @@ fn title(lang: Lang) -> &'static str {
     lang.pick("# pawtrail results", "# pawtrail の結果")
 }
 
+/// The differences from the snapshot, numbered: the new operations (failures) and the entries not seen (reported); for
+/// the reports and for `pawtrail review`
+pub fn differences(findings: &[Finding], lang: Lang) -> Vec<String> {
+    let l = lang;
+    let news: Vec<&Finding> = findings.iter().filter(|f| f.rule == "new").collect();
+    let gone: Vec<&Finding> = findings.iter().filter(|f| f.rule == "not-seen").collect();
+    let mut out = vec![];
+    if news.is_empty() && gone.is_empty() {
+        return out;
+    }
+    out.push(l.pick("## Differences from the snapshot", "## スナップショットとの違い").into());
+    out.push(String::new());
+    if !news.is_empty() {
+        out.push(match l {
+            Lang::En => format!("New operations (failures: no entry of pawtrail.snap explains them): {}", news.len()),
+            Lang::Ja => format!("新しい操作(失敗: pawtrail.snap のどの項目でも説明されない): {} 件", news.len()),
+        });
+        out.push(String::new());
+        out.push(
+            l.pick(
+                "| # | Site | Kind | Via | Entry target | Targets (examples) | Test (examples) | Count |",
+                "| # | 場所 | 種類 | 経由 | 項目の対象 | 宛先(例) | テスト(例) | 回数 |",
+            )
+            .into(),
+        );
+        out.push("|---|---|---|---|---|---|---|---|".into());
+        for f in &news {
+            let e = f.entry.as_ref().expect("a new operation has its entry");
+            let detail = f.detail.as_ref().map(|d| paren(&c(&detail_text(d, l)), false, l)).unwrap_or_default();
+            out.push(format!(
+                "| {} | {}{}{} | {} | {} | {} | {} | {} | {} |",
+                f.number.unwrap_or(0),
+                code(f.site.as_deref()),
+                f.at.as_ref().filter(|a| Some(*a) != f.site.as_ref()).map(|a| format!(" ({})", c(a))).unwrap_or_default(),
+                detail,
+                f.kind.as_deref().unwrap_or(""),
+                cell(f.pkg.as_deref()),
+                code(Some(&e.target)),
+                c(&f.targets.join(" / ")),
+                c(&f.tests.join(" / ")),
+                f.count
+            ));
+        }
+        out.push(String::new());
+    }
+    if !gone.is_empty() {
+        out.push(match l {
+            Lang::En => format!("Entries not seen (reported only: the tests may not have reached them): {}", gone.len()),
+            Lang::Ja => format!("現れなかった項目(報告のみ: テストがそこを通らなかっただけかもしれない): {} 件", gone.len()),
+        });
+        out.push(String::new());
+        out.push(l.pick("| # | Site | Kind | Via | Target | Reason |", "| # | 場所 | 種類 | 経由 | 対象 | 理由 |").into());
+        out.push("|---|---|---|---|---|---|".into());
+        for f in &gone {
+            let e = f.entry.as_ref().expect("an entry not seen is an entry");
+            out.push(format!(
+                "| {} | {} | {} | {} | {} | {} |",
+                f.number.unwrap_or(0),
+                code(Some(&e.site)),
+                e.kind,
+                cell(e.via.as_deref()),
+                code(Some(&e.target)),
+                cell(e.reason.as_deref())
+            ));
+        }
+        out.push(String::new());
+    }
+    out.push(
+        l.pick(
+            "Accept in the terminal, by number: `pawtrail accept <n>…` (`--as <pattern>` widens the target, `--reason <text>` says why); remove entries not seen with `pawtrail prune <n>…`. Then commit pawtrail.snap.",
+            "端末で番号を指定して承認します: `pawtrail accept <n>…`(`--as <パターン>` で対象を広げ、`--reason <文>` で理由を残す)。現れなかった項目は `pawtrail prune <n>…` で消します。そのあと pawtrail.snap をコミットします。",
+        )
+        .into(),
+    );
+    out.push(String::new());
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn markdown(
     findings: &[Finding],
     summary: &Summary,
     captures: &[Capture],
+    entries: &[SeenEntry],
     coverage: Option<&[FileCoverage]>,
     lint: Option<&LintResult>,
     root: &str,
     lang: Lang,
 ) -> String {
     let l = lang;
-    let fails: Vec<&Finding> = findings.iter().filter(|f| f.fail).collect();
-    let reports: Vec<&Finding> = findings.iter().filter(|f| !f.fail).collect();
+    let fails: Vec<&Finding> = findings.iter().filter(|f| f.fail && f.rule != "new").collect();
+    let reports: Vec<&Finding> = findings.iter().filter(|f| !f.fail && f.rule != "not-seen").collect();
+    let failures = findings.iter().filter(|f| f.fail).count();
     let mut out: Vec<String> = vec![title(l).into(), String::new()];
-    out.push(match (fails.len(), l) {
+    out.push(match (failures, l) {
         (0, _) => l.pick("**No failures**", "**失敗はありません**").into(),
         (n, Lang::En) => format!("**Failures: {n}**"),
         (n, Lang::Ja) => format!("**失敗: {n} 件**"),
@@ -85,8 +166,8 @@ pub fn markdown(
         ),
     });
     out.push(match l {
-        Lang::En => format!("- Sinks: {}; annotations a run can confirm: {}, reached by the tests: {}", s.sinks, s.annotations, s.covered),
-        Lang::Ja => format!("- sink {} か所、実行時に確かめられる注釈 {} 件のうち、テストで通ったもの {} 件", s.sinks, s.annotations, s.covered),
+        Lang::En => format!("- Snapshot: {} entries, {} of them seen in this run; sinks: {}", s.entries, s.entries_seen, s.sinks),
+        Lang::Ja => format!("- スナップショット: 項目 {} 件、うちこの実行で現れたもの {} 件。sink {} か所", s.entries, s.entries_seen, s.sinks),
     });
     if let Some(c) = &s.lines {
         out.push(format!("- {}: {}", l.pick("Line coverage (all processes)", "行カバレッジ(全プロセス)"), ratio(c.covered, c.total, l.pick("lines", "行"), l)));
@@ -104,13 +185,14 @@ pub fn markdown(
         });
     }
     out.push(String::new());
+    out.extend(differences(findings, l));
     if !fails.is_empty() {
-        out.push(l.pick("## Failures", "## 失敗").into());
+        out.push(l.pick("## Other failures", "## ほかの失敗").into());
         out.push(String::new());
         out.push(
             l.pick(
-                "| Verdict | Kind | Operation | Target | Origin | Package | Process | Test | Count |",
-                "| 判定 | 種類 | 操作 | 宛先 | 発生箇所 | パッケージ | プロセス | テスト | 回数 |",
+                "| Verdict | Kind | Operation | Target | Origin | Via | Process | Test | Count |",
+                "| 判定 | 種類 | 操作 | 宛先 | 発生箇所 | 経由 | プロセス | テスト | 回数 |",
             )
             .into(),
         );
@@ -119,7 +201,7 @@ pub fn markdown(
             out.push(format!(
                 "| {}{} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 rule_text(f.rule, l),
-                f.detail.as_ref().filter(|d| !d.is_empty()).map(|d| paren(&c(d), true, l)).unwrap_or_default(),
+                f.detail.as_ref().filter(|d| !d.is_empty()).map(|d| paren(&c(&detail_text(d, l)), true, l)).unwrap_or_default(),
                 f.kind.as_deref().unwrap_or(""),
                 cell(f.op.as_deref()),
                 c(&f.targets.join(" / ")),
@@ -133,14 +215,15 @@ pub fn markdown(
         out.push(String::new());
     }
     if !reports.is_empty() {
-        out.push(l.pick("## Reported: annotations the records could not confirm", "## 報告: 記録で確かめられなかった注釈").into());
+        out.push(l.pick("## Reported: sinks in functions with no entry for them", "## 報告: 項目の無い関数の sink").into());
         out.push(String::new());
-        out.push(l.pick("| Annotation | Kind | Patterns | State |", "| 注釈 | 種類 | パターン | 状態 |").into());
+        out.push(l.pick("| Site | Kind | API | State |", "| 場所 | 種類 | API | 状態 |").into());
         out.push("|---|---|---|---|".into());
         for f in &reports {
             out.push(format!(
-                "| {} | {} | {} | {} |",
+                "| {}{} | {} | {} | {} |",
                 cell(f.site.as_deref()),
+                f.at.as_ref().map(|a| format!(" ({})", c(a))).unwrap_or_default(),
                 f.kind.as_deref().unwrap_or("undefined"),
                 cell(f.detail.as_deref()),
                 rule_text(f.rule, l)
@@ -266,13 +349,35 @@ pub fn markdown(
             out.push(String::new());
         }
     }
+    if !entries.is_empty() {
+        out.push(match l {
+            Lang::En => format!("## The snapshot ({} entries)", entries.len()),
+            Lang::Ja => format!("## スナップショット(項目 {} 件)", entries.len()),
+        });
+        out.push(String::new());
+        out.push(l.pick("| Site | Kind | Via | Target | Reason | Seen |", "| 場所 | 種類 | 経由 | 対象 | 理由 | 回数 |").into());
+        out.push("|---|---|---|---|---|---|".into());
+        for e in entries {
+            let x = &e.entry;
+            out.push(format!(
+                "| {} | {} | {} | {} | {} | {} |",
+                code(Some(&x.site)),
+                x.kind,
+                cell(x.via.as_deref()),
+                code(Some(&x.target)),
+                cell(x.reason.as_deref()),
+                e.count
+            ));
+        }
+        out.push(String::new());
+    }
     if !captures.is_empty() {
         let ops: usize = captures.iter().map(|c| c.count).sum();
         let tool: Vec<&Capture> = captures.iter().filter(|c| c.basis != "allow.tests").collect();
         let tests: Vec<&Capture> = captures.iter().filter(|c| c.basis == "allow.tests").collect();
         let head = l.pick(
-            "| Verdict | Reason | Record | Kind | Operation | Target (examples) | Origin | Package | Process | Test (examples) | Count | strace |\n|---|---|---|---|---|---|---|---|---|---|---|---|",
-            "| 判定 | 根拠 | 記録 | 種類 | 操作 | 宛先(例) | 発生箇所 | パッケージ | プロセス | テスト(例) | 回数 | strace |\n|---|---|---|---|---|---|---|---|---|---|---|---|",
+            "| Verdict | Reason | Record | Kind | Operation | Target (examples) | Origin | Via | Process | Test (examples) | Count | strace |\n|---|---|---|---|---|---|---|---|---|---|---|---|",
+            "| 判定 | 根拠 | 記録 | 種類 | 操作 | 宛先(例) | 発生箇所 | 経由 | プロセス | テスト(例) | 回数 | strace |\n|---|---|---|---|---|---|---|---|---|---|---|---|",
         );
         let allowed = l.pick("allowed", "許可");
         let row = |x: &Capture| {
@@ -295,8 +400,8 @@ pub fn markdown(
         out.push(l.pick("## Every capture", "## 全キャプチャ一覧").into());
         out.push(String::new());
         out.push(match l {
-            Lang::En => format!("{ops} external operations were recorded, the allowed ones included. \"Reason\" is the annotation or the setting that allowed the operation; \"strace\" is how many of the JS calls strace also saw the syscall of."),
-            Lang::Ja => format!("記録した外部操作 {ops} 件です(許可されたものを含む)。「根拠」はその操作を通した注釈・設定、「strace」は JS の呼び出しの裏の syscall を strace でも確認できた件数です。"),
+            Lang::En => format!("{ops} external operations were recorded, the allowed ones included. \"Reason\" is what allowed the operation (pawtrail.snap: an entry of the snapshot); \"strace\" is how many of the JS calls strace also saw the syscall of."),
+            Lang::Ja => format!("記録した外部操作 {ops} 件です(許可されたものを含む)。「根拠」はその操作を通したもの(pawtrail.snap はスナップショットの項目)、「strace」は JS の呼び出しの裏の syscall を strace でも確認できた件数です。"),
         });
         out.push(String::new());
         out.push(match l {
@@ -352,15 +457,16 @@ pub fn comment_markdown(
     lang: Lang,
 ) -> String {
     let l = lang;
-    let fails: Vec<&Finding> = findings.iter().filter(|f| f.fail).collect();
-    let unconfirmed: Vec<&Finding> = findings.iter().filter(|f| !f.fail).collect();
+    let failures = findings.iter().filter(|f| f.fail).count();
+    let fails: Vec<&Finding> = findings.iter().filter(|f| f.fail && f.rule != "new").collect();
+    let unconfirmed: Vec<&Finding> = findings.iter().filter(|f| !f.fail && f.rule != "not-seen").collect();
     let tool: Vec<&Capture> = captures.iter().filter(|c| c.basis != "allow.tests").collect();
     let ops: usize = captures.iter().map(|c| c.count).sum();
     let excl: Vec<(String, &crate::coverage::Ignored)> =
         coverage.unwrap_or(&[]).iter().flat_map(|cv| cv.ignored.iter().map(move |g| (relative(root, &cv.file), g))).collect();
     let by_risk = |lv: &str| excl.iter().filter(|(_, g)| g.risk.as_ref().is_some_and(|r| r.level == lv)).count();
     let mut out: Vec<String> = vec![COMMENT_MARKER.into(), format!("## pawtrail: {tool_name}"), String::new()];
-    out.push(match (fails.len(), l) {
+    out.push(match (failures, l) {
         (0, _) => l.pick("**✅ No failures**", "**✅ 失敗はありません**").into(),
         (n, Lang::En) => format!("**❌ Failures: {n}**"),
         (n, Lang::Ja) => format!("**❌ 失敗 {n} 件**"),
@@ -383,8 +489,8 @@ pub fn comment_markdown(
         Lang::Ja => format!("| 観測した外部操作 | {ops} 件(ツール本体 {} 行、テストコード {test_rows} 行) |", tool.len()),
     });
     out.push(match l {
-        Lang::En => format!("| Annotations | the tests reached {} of {} ({} sinks) |", s.covered, s.annotations, s.sinks),
-        Lang::Ja => format!("| 注釈 | {} 件のうちテストで通ったもの {} 件(sink {} か所) |", s.annotations, s.covered, s.sinks),
+        Lang::En => format!("| Snapshot | {} entries, {} of them seen ({} sinks) |", s.entries, s.entries_seen, s.sinks),
+        Lang::Ja => format!("| スナップショット | 項目 {} 件、うち現れたもの {} 件(sink {} か所) |", s.entries, s.entries_seen, s.sinks),
     });
     if s.cut_stacks > 0 {
         out.push(match l {
@@ -399,14 +505,17 @@ pub fn comment_markdown(
         });
     }
     out.push(String::new());
+    // The differences, one level down (the comment's heading is ##). The numbers are this run's: a person runs `pawtrail
+    // verify` (or downloads the run's records) before accepting
+    out.extend(differences(findings, l).into_iter().map(|line| if line.starts_with("## ") { format!("#{line}") } else { line }));
 
     if !fails.is_empty() {
-        out.push(l.pick("### Failures", "### 失敗").into());
+        out.push(l.pick("### Other failures", "### ほかの失敗").into());
         out.push(String::new());
         out.push(
             l.pick(
-                "| Verdict | Kind | Target (example) | Origin | Package | Test (example) | Count |",
-                "| 判定 | 種類 | 宛先(例) | 発生箇所 | パッケージ | テスト(例) | 回数 |",
+                "| Verdict | Kind | Target (example) | Origin | Via | Test (example) | Count |",
+                "| 判定 | 種類 | 宛先(例) | 発生箇所 | 経由 | テスト(例) | 回数 |",
             )
             .into(),
         );
@@ -415,7 +524,7 @@ pub fn comment_markdown(
             out.push(format!(
                 "| {}{} | {} | {} | {} | {} | {} | {} |",
                 rule_text(f.rule, l),
-                f.detail.as_ref().filter(|d| !d.is_empty()).map(|d| paren(&c(d), false, l)).unwrap_or_default(),
+                f.detail.as_ref().filter(|d| !d.is_empty()).map(|d| paren(&c(&detail_text(d, l)), false, l)).unwrap_or_default(),
                 f.kind.as_deref().unwrap_or(""),
                 code(f.targets.first().map(|s| s.as_str())),
                 code(place(&f.site, &f.origin, None, l).as_deref()),
@@ -462,11 +571,11 @@ pub fn comment_markdown(
     }
     if !unconfirmed.is_empty() {
         out.push(match l {
-            Lang::En => format!("<details><summary>Annotations the records could not confirm ({})</summary>", unconfirmed.len()),
-            Lang::Ja => format!("<details><summary>記録で確かめられなかった注釈({} 件)</summary>", unconfirmed.len()),
+            Lang::En => format!("<details><summary>Sinks in functions with no entry for them ({})</summary>", unconfirmed.len()),
+            Lang::Ja => format!("<details><summary>項目の無い関数の sink({} 件)</summary>", unconfirmed.len()),
         });
         out.push(String::new());
-        out.push(l.pick("| Annotation | Kind | State |", "| 注釈 | 種類 | 状態 |").into());
+        out.push(l.pick("| Site | Kind | State |", "| 場所 | 種類 | 状態 |").into());
         out.push("|---|---|---|".into());
         for f in &unconfirmed {
             out.push(format!("| {} | {} | {} |", code(f.site.as_deref()), f.kind.as_deref().unwrap_or(""), rule_text(f.rule, l)));
@@ -553,6 +662,7 @@ pub fn html_data(
     summary: &Summary,
     findings: &[Finding],
     captures: &[Capture],
+    entries: &[SeenEntry],
     coverage: Option<&[FileCoverage]>,
     lint: &LintResult,
     generated_at: &str,
@@ -597,9 +707,6 @@ pub fn html_data(
                 "ignored": ignored,
                 "missed": missed,
                 "sinks": lint.sinks.iter().filter(|k| k.file == cv.file).map(|k| json!({"line": k.line, "kind": k.kind, "api": k.api})).collect::<Vec<_>>(),
-                "annotations": lint.annotations.iter().filter(|a| a.file == cv.file).map(|a| json!({
-                    "line": a.line, "start": a.start, "end": a.end, "kind": a.kind, "patterns": a.patterns, "reason": a.reason
-                })).collect::<Vec<_>>(),
                 "source": source,
             })
         })
@@ -629,6 +736,7 @@ pub fn html_data(
         "summary": summary,
         "findings": findings,
         "captures": captures,
+        "entries": entries,
         "files": files,
         "text": { "rule": rule, "classRule": class_rule, "risk": { "high": risk("high"), "review": risk("review"), "low": risk("low") } },
     })

@@ -23,10 +23,9 @@ const SELF_DIR = path.dirname(SELF);
 const ctx = new AsyncLocalStorage();
 
 // Originals, captured before patching (the hook's own writes must not be recorded)
-// pawtrail: fs.write ** -- the hook's own log in $PAWTRAIL_LOG_DIR (the originals, so its writes are not recorded)
+// The hook's own log in $PAWTRAIL_LOG_DIR (the originals, so its writes are not recorded)
 const openSync = fs.openSync;
 const writeSync = fs.writeSync;
-// pawtrail: fs.write ** -- see openSync
 const mkdirSync = fs.mkdirSync;
 
 /** The test that started this process (set by the parent's hook around spawn) */
@@ -259,17 +258,16 @@ function connTarget(args) {
   if (typeof a0 === 'string' && !/^\d+$/.test(a0)) return `unix:${a0}`;
   return `${typeof args[1] === 'string' ? args[1] : 'localhost'}:${a0}`;
 }
-// pawtrail: net * -- wraps connect to record it (does not connect by itself)
+// Wraps connect to record it (does not connect by itself)
 wrap(net.Socket.prototype, 'connect', (a) => record('net', 'connect', connTarget(a), { params: params(Array.isArray(a[0]) ? a[0] : a, []) }));
 wrap(tls, 'connect', (a) => record('net', 'tls.connect', connTarget(a), { params: params(a, []) }));
 
-// --- dgram: UDP. The sink the lint sees (and the annotation it asks for) is createSocket, so a socket keeps the stack of
-// its creation, and its connects and sends are recorded with that stack first: they are judged by createSocket's
-// annotation. A connected socket's sends go where its connect said (recorded there); the others name their address ---
+// --- dgram: UDP. A socket keeps the stack of its creation, and its connects and sends are recorded with that stack first:
+// they are operations of the function that created the socket (where the lint sees the sink, createSocket). A connected
+// socket's sends go where its connect said (recorded there); the others name their address ---
 const CREATED = Symbol('pawtrail.created');
-// pawtrail: net * -- wraps createSocket to keep where the socket was created (does not send by itself)
+// Wraps createSocket to keep where the socket was created (does not send by itself)
 const origCreateSocket = dgram.createSocket;
-// pawtrail: net * -- see origCreateSocket
 dgram.createSocket = function (...args) {
   const socket = origCreateSocket.apply(this, args);
   try {
@@ -297,10 +295,9 @@ wrap(dgram.Socket.prototype, 'send', (a, socket) => {
 
 // fetch: record at the call (the connection itself happens later, after the caller's stack is gone), and carry the call
 // site to the connection through AsyncLocalStorage
-// pawtrail: net * -- wraps the global fetch to record it (does not fetch by itself)
+// Wraps the global fetch to record it (does not fetch by itself)
 const origFetch = globalThis.fetch;
 if (typeof origFetch === 'function') {
-  // pawtrail: net * -- see origFetch
   globalThis.fetch = function (input, init) {
     const url = input instanceof Request ? input.url : String(input);
     let target = url;
@@ -341,9 +338,8 @@ for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execF
   Object.defineProperties(wrapped, Object.getOwnPropertyDescriptors(orig));
   childProcess[name] = wrapped;
 }
-// pawtrail: worker ** -- wraps Worker to record it (starts no worker by itself)
+// Wraps Worker to record it (starts no worker by itself)
 const OrigWorker = workerThreads.Worker;
-// pawtrail: worker ** -- see OrigWorker
 workerThreads.Worker = class extends OrigWorker {
   constructor(filename, options) {
     record('worker', 'Worker', filename instanceof URL ? filename.pathname : options?.eval ? '<eval>' : abs(filename), { params: params([options], []) });
@@ -357,7 +353,7 @@ syncBuiltinESMExports();
 
 // --- test names: wrap node:test's test()/it() so the current test is known to every record ---
 try {
-  // pawtrail: dynamic -- loads node:test to wrap test() and it()
+  // Loads node:test to wrap test() and it()
   const require = createRequire(import.meta.url);
   const nodeTest = require('node:test');
   const wrapTest = (orig) =>

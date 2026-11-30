@@ -55,6 +55,6 @@ A crash is a test to add: put the minimized input in a unit or property test, fi
 - Code, comments, messages and tests are in English. The documentation is in English with a Japanese version (`README.ja.md`, `docs/ja/`): change both in the same pull request.
 - The reports and the terminal output come in English (the default) and Japanese (`--lang ja`). A new text needs both: `Lang::pick` in Rust (`src/lang.rs`), `t(en, ja)` in the report page (`assets/report/report.js`). `report.json` holds identifiers and English only.
 - A change to behavior needs a test.
-- A new external operation in pawtrail's own code needs a `pawtrail` annotation with a reason: CI runs `pawtrail lint .` and the self-audit (`pawtrail run .`), and fails without one.
+- A new external operation in pawtrail's own code is a new entry of its `pawtrail.snap`: the self-audit in CI (`pawtrail run .`) fails until it is accepted. Run the self-audit (README, "pawtrail audits itself"), read the new operations (`pawtrail review`), accept them with a reason (`pawtrail accept <n> --reason <text>`), and commit `pawtrail.snap` with the change.
 - `tests/golden/` holds the results of the TypeScript implementation that pawtrail was ported from (`tests/corpus/README.md`). If a change to the lint or the classification is intended, rewrite them with `PAWTRAIL_UPDATE_GOLDEN=1 cargo test --release --test golden` and explain the difference in the pull request.
 - Describe what changed in `CHANGELOG.md` under `[Unreleased]`.

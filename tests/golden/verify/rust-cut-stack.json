@@ -1,15 +1,23 @@
 {
   "findings": [
     {
-      "rule": "unhooked-not-allowed",
+      "rule": "new",
       "fail": true,
       "source": "strace",
+      "number": 1,
       "kind": "fs.write",
-      "op": "openat",
       "process": "tool",
       "targets": [
         "{tmp}/out/a"
       ],
+      "site": "<command>",
+      "entry": {
+        "site": "<command>",
+        "kind": "fs.write",
+        "via": "tool",
+        "target": "{tmp}/out/a"
+      },
+      "pkg": "tool",
       "tests": [],
       "count": 1,
       "calls": [
@@ -21,42 +29,73 @@
       ]
     },
     {
-      "rule": "uncovered",
+      "rule": "not-seen",
       "fail": false,
+      "number": 2,
       "kind": "net",
-      "targets": [],
-      "site": "src/a.mts:19",
+      "targets": [
+        "*"
+      ],
+      "site": "src/a.mts#c",
+      "entry": {
+        "site": "src/a.mts#c",
+        "kind": "net",
+        "via": "undici",
+        "target": "*",
+        "reason": "r"
+      },
+      "pkg": "undici",
       "tests": [],
       "count": 1,
-      "detail": "*"
+      "detail": "r"
     },
     {
-      "rule": "uncovered",
+      "rule": "not-seen",
       "fail": false,
+      "number": 3,
       "kind": "exec",
-      "targets": [],
-      "site": "src/a.mts:29",
+      "targets": [
+        "git"
+      ],
+      "site": "src/a.mts#s",
+      "entry": {
+        "site": "src/a.mts#s",
+        "kind": "exec",
+        "target": "git",
+        "reason": "r"
+      },
       "tests": [],
       "count": 1,
-      "detail": "git"
+      "detail": "r"
     },
     {
-      "rule": "uncovered",
+      "rule": "not-seen",
       "fail": false,
+      "number": 4,
       "kind": "fs.write",
-      "targets": [],
-      "site": "src/a.mts:9",
+      "targets": [
+        "{tmp}/out/**"
+      ],
+      "site": "src/a.mts#w",
+      "entry": {
+        "site": "src/a.mts#w",
+        "kind": "fs.write",
+        "target": "{tmp}/out/**",
+        "reason": "r"
+      },
       "tests": [],
       "count": 1,
-      "detail": "{tmp}/out/**"
+      "detail": "r"
     }
   ],
   "captures": [
     {
       "source": "strace",
-      "rule": "unhooked-not-allowed",
+      "rule": "new",
       "basis": "",
       "kind": "fs.write",
+      "site": "<command>",
+      "pkg": "tool",
       "process": "tool",
       "ok": false,
       "ops": [
@@ -83,8 +122,32 @@
     "processes": 1,
     "hookedProcesses": 0,
     "sinks": 1,
-    "annotations": 3,
-    "covered": 0,
+    "entries": 3,
+    "entriesSeen": 0,
     "cutStacks": 1
-  }
+  },
+  "entries": [
+    {
+      "site": "src/a.mts#w",
+      "kind": "fs.write",
+      "target": "{tmp}/out/**",
+      "reason": "r",
+      "count": 0
+    },
+    {
+      "site": "src/a.mts#c",
+      "kind": "net",
+      "via": "undici",
+      "target": "*",
+      "reason": "r",
+      "count": 0
+    },
+    {
+      "site": "src/a.mts#s",
+      "kind": "exec",
+      "target": "git",
+      "reason": "r",
+      "count": 0
+    }
+  ]
 }
