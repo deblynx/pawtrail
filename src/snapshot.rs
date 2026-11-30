@@ -102,14 +102,15 @@ impl Snapshot {
         out
     }
 
-    /// The first entry that explains an operation
-    pub fn explaining(&self, site: &str, kind: &str, via: Option<&str>, target: &str, vars: &Vars) -> Result<Option<usize>> {
+    /// Every entry that explains an operation (entries can overlap: a wide one and a narrow one, both seen)
+    pub fn explaining(&self, site: &str, kind: &str, via: Option<&str>, target: &str, vars: &Vars) -> Result<Vec<usize>> {
+        let mut out = vec![];
         for (i, e) in self.entries.iter().enumerate() {
             if e.explains(site, kind, via, target, vars)? {
-                return Ok(Some(i));
+                out.push(i);
             }
         }
-        Ok(None)
+        Ok(out)
     }
 }
 
@@ -256,12 +257,15 @@ mod tests {
         let vars = Vars::from([("tmp".to_string(), "/t".to_string())]);
         let s = Snapshot { entries: vec![e("a#f", "fs.write", None, "{tmp}/*.json"), e("a#f", "net", Some("undici"), "example.com:*")] };
         let x = |site, kind, via, target| s.explaining(site, kind, via, target, &vars).unwrap();
-        assert_eq!(x("a#f", "fs.write", None, "/t/a.json"), Some(0));
-        assert_eq!(x("a#f", "fs.write", None, "/t/a/b.json"), None);
-        assert_eq!(x("a#g", "fs.write", None, "/t/a.json"), None);
-        assert_eq!(x("a#f", "fs.write", Some("fs-extra"), "/t/a.json"), None);
-        assert_eq!(x("a#f", "net", Some("undici"), "example.com:443"), Some(1));
-        assert_eq!(x("a#f", "net", None, "example.com:443"), None);
+        assert_eq!(x("a#f", "fs.write", None, "/t/a.json"), vec![0]);
+        assert_eq!(x("a#f", "fs.write", None, "/t/a/b.json"), Vec::<usize>::new());
+        assert_eq!(x("a#g", "fs.write", None, "/t/a.json"), Vec::<usize>::new());
+        assert_eq!(x("a#f", "fs.write", Some("fs-extra"), "/t/a.json"), Vec::<usize>::new());
+        assert_eq!(x("a#f", "net", Some("undici"), "example.com:443"), vec![1]);
+        assert_eq!(x("a#f", "net", None, "example.com:443"), Vec::<usize>::new());
+        // overlapping entries: every one that matches
+        let s = Snapshot { entries: vec![e("a#f", "fs.write", None, "{tmp}/**"), e("a#f", "fs.write", None, "{tmp}/*.json")] };
+        assert_eq!(s.explaining("a#f", "fs.write", None, "/t/a.json", &vars).unwrap(), [0, 1]);
     }
 
     #[test]

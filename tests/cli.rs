@@ -190,7 +190,7 @@ fn sandbox_args_record_stacks_for_tools_without_the_js_hook() {
 #[test]
 fn verify_writes_the_reports() {
     let root = format!("{}/tests/fixtures/good", common::root());
-    let out = TempDir::new("pawtrail-records-");
+    let out = TempDir::new("pawtrail-out-");
     std::fs::create_dir(out.path("hook")).unwrap();
     std::fs::write(out.path("exit-code"), "0").unwrap();
     std::fs::write(out.path("strace.log"), "1  execve(\"/usr/bin/node\", [\"node\", \"t.mts\"], 0x0 /* 3 vars */) = 0\n").unwrap();
@@ -213,7 +213,7 @@ fn verify_writes_the_reports() {
 #[test]
 fn the_language_is_chosen_with_lang_or_pawtrail_lang() {
     let root = format!("{}/tests/fixtures/good", common::root());
-    let out = TempDir::new("pawtrail-records-");
+    let out = TempDir::new("pawtrail-out-");
     std::fs::create_dir(out.path("hook")).unwrap();
     std::fs::write(out.path("exit-code"), "0").unwrap();
     std::fs::write(out.path("strace.log"), "1  execve(\"/usr/bin/node\", [\"node\", \"t.mts\"], 0x0 /* 3 vars */) = 0\n").unwrap();
@@ -266,7 +266,7 @@ fn coverage_files_that_measure_no_source_are_missing_coverage() {
         (vec![r#"{"result":[{"scriptId":"1","url":"file:///elsewhere/x.mjs","functions":[]}]}"#.to_string()], true),
         (vec!["{ broken".to_string(), measured.clone()], false),
     ] {
-        let out = TempDir::new("pawtrail-records-");
+        let out = TempDir::new("pawtrail-out-");
         std::fs::create_dir(out.path("coverage")).unwrap();
         for (i, f) in files.iter().enumerate() {
             std::fs::write(out.path(&format!("coverage/coverage-{i}.json")), f).unwrap();
@@ -287,7 +287,7 @@ fn verify_fails_without_the_records() {
     for (exit, strace) in
         [(None, None), (Some("0"), None), (None, Some("1  execve(\"/usr/bin/node\", [\"node\"], 0x0 /* 3 vars */) = 0\n")), (Some("0"), Some(""))]
     {
-        let out = TempDir::new("pawtrail-records-");
+        let out = TempDir::new("pawtrail-out-");
         if let Some(c) = exit {
             std::fs::write(out.path("exit-code"), c).unwrap();
         }
@@ -431,7 +431,7 @@ fn the_snapshot_is_reviewed_and_changed_on_the_command_line() {
     let src = "import fs from 'node:fs';\n\nexport function save(dir: string): void {\n  // pawtrail: fs.write {tmp}/** -- writes the output\n  fs.writeFileSync(dir + '/a.txt', 'x');\n}\n\nexport function load(): void {\n  // pawtrail: exec git -- never run by the tests\n  require('node:child_process').spawnSync('git');\n}\n";
     std::fs::write(project.path("src/a.mts"), src).unwrap();
     std::fs::write(project.path("pawtrail.json"), r#"{ "sources": ["src"], "tests": ["test"], "command": ["true"] }"#).unwrap();
-    let out = TempDir::new("pawtrail-records-");
+    let out = TempDir::new("pawtrail-out-");
     std::fs::create_dir(out.path("hook")).unwrap();
     std::fs::write(out.path("exit-code"), "0").unwrap();
     std::fs::write(out.path("strace.log"), "1  execve(\"/usr/bin/node\", [\"node\", \"t.mts\"], 0x0 /* 3 vars */) = 0\n").unwrap();
@@ -507,7 +507,7 @@ fn coverage_below_the_floor_says_where() {
         src.len(),
         src.len() - 1
     );
-    let out = TempDir::new("pawtrail-records-");
+    let out = TempDir::new("pawtrail-out-");
     std::fs::create_dir(out.path("coverage")).unwrap();
     std::fs::write(out.path("coverage/coverage-0.json"), measured).unwrap();
     std::fs::write(out.path("exit-code"), "0").unwrap();

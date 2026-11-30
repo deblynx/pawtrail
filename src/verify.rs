@@ -644,13 +644,14 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
         if who.test {
             return Ok(if allowed(&config.allow.tests, kind, target)? { (None, "allow.tests".into()) } else { (Some("test-not-allowed"), String::new()) });
         }
-        match snapshot.explaining(&who.site, kind, who.via.as_deref(), target, vars)? {
-            Some(i) => {
-                seen.borrow_mut()[i] += 1;
-                Ok((None, BASIS_SNAPSHOT.into()))
-            }
-            None => Ok((Some("new"), String::new())),
+        let explaining = snapshot.explaining(&who.site, kind, who.via.as_deref(), target, vars)?;
+        if explaining.is_empty() {
+            return Ok((Some("new"), String::new()));
         }
+        for i in explaining {
+            seen.borrow_mut()[i] += 1;
+        }
+        Ok((None, BASIS_SNAPSHOT.into()))
     };
     // The prefixes of the run's mkdtemp calls (the hook records the prefix): the directories they made have a random part
     let mkdtemp_prefixes: Vec<String> = input

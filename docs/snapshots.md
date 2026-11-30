@@ -33,7 +33,8 @@ An entry is one kind of operation, on one target pattern, made by one function o
 | `reason` | Why, written by the person who accepted it (optional) | `the hook, for the sandbox to load` |
 
 An observed operation is **explained** by an entry when the site, the kind and `via` are the same and the target
-matches the entry's pattern.
+matches the entry's pattern. Entries can overlap (a wide pattern and a narrow one): an operation counts as seen for every
+entry that explains it.
 
 ### Sites
 
