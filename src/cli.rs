@@ -1,6 +1,7 @@
 //! The command line: pawtrail <lint|run|verify|review|accept|prune|snapshot import> [dir] [options]
 
 use crate::lang::Lang;
+use crate::manifest::{self, Manifest, RunFacts};
 use crate::snapshot::{fingerprint, Entry, Snapshot, SNAPSHOT_FILE};
 use crate::{classify, config, coverage, lint, patterns, report, run, util, verify};
 use anyhow::{anyhow, bail, Result};
@@ -413,6 +414,18 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
         std::fs::read_to_string(&exit_file).ok().and_then(|s| util::js_trim(&s).parse().ok())
     };
     let strace = verify::read_strace(&p.strace, &config.root);
+    // What only the run knows (the machine, the programs the tests ran, hashed before anything can rebuild them): with
+    // the records, for the manifest of every later verify
+    let run_file = util::join(&[&p.out, manifest::RUN_FILE]);
+    if cmd == "run" {
+        let facts = RunFacts {
+            pawtrail: manifest::Pawtrail::this(),
+            environment: run::environment(with_node),
+            programs: strace.as_ref().map(|s| manifest::programs(s, &vars.list)).unwrap_or_default(),
+        };
+        write(&run_file, &(serde_json::to_string_pretty(&facts)? + "\n"))?;
+    }
+    let run_facts: Option<RunFacts> = std::fs::read_to_string(&run_file).ok().and_then(|t| serde_json::from_str(&t).ok());
     // Without these records nothing was audited: no finding is not a pass
     let mut missing = vec![];
     if exit_code.is_none() {
@@ -424,8 +437,9 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
         Some(_) => {}
     }
     // The recording self-check of the run (records made by hand, or by an earlier version, have none)
-    if util::exists(&run::probe_paths(&p).out) {
-        let lacking = run::check_probe(&p, &config.root, with_node);
+    let self_check = util::exists(&run::probe_paths(&p).out).then(|| run::probe_steps(&p, &config.root, with_node));
+    if let Some(steps) = &self_check {
+        let lacking: Vec<&str> = steps.iter().filter(|(_, seen)| !seen).map(|(what, _)| what.as_str()).collect();
         if !lacking.is_empty() {
             missing.push(format!("the recording self-check did not see: {}", lacking.join(", ")));
         }
@@ -451,6 +465,8 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
         util::join(&[&p.out, "report.html"]),
         util::join(&[&p.out, "comment.md"]),
         util::join(&[&p.out, run::OUT_MARK]),
+        run_file.clone(),
+        util::join(&[&p.out, manifest::MANIFEST_FILE]),
     ];
     let v = verify::verify(&verify::VerifyInput {
         config: &config,
@@ -467,7 +483,18 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
         sites: None,
     })?;
     let cov = coverage.as_deref();
-    let md = report::markdown(&v.findings, &v.summary, &v.captures, &v.entries, cov, Some(&l), &config.root, lang);
+    // What the result was made from, by their hashes, and how far to trust it
+    let m = Manifest {
+        format: manifest::FORMAT,
+        pawtrail: manifest::Pawtrail::this(),
+        run: run_facts,
+        inputs: manifest::inputs(&config.root, &config.command, &l, &config.tests),
+        records: manifest::records(&p.out),
+        result: manifest::outcome(&v.findings, &v.entries, &config.generalize),
+        trust: manifest::trust(&v.summary, &v.findings, &v.captures, &l, cov, self_check),
+    };
+    write(&util::join(&[&rep, manifest::MANIFEST_FILE]), &(serde_json::to_string_pretty(&m)? + "\n"))?;
+    let md = report::markdown(&v.findings, &v.summary, &v.captures, &v.entries, Some(&m), cov, Some(&l), &config.root, lang);
     write(&util::join(&[&rep, "report.md"]), &md)?;
     let rel_cov: Option<Vec<coverage::FileCoverage>> =
         coverage.as_ref().map(|c| c.iter().map(|f| coverage::FileCoverage { file: util::relative(&config.root, &f.file), ..f.clone() }).collect());
@@ -479,20 +506,31 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
         "entries": v.entries,
         "captures": v.captures,
         "coverage": rel_cov,
+        "manifest": m,
     });
     let mut report_json = report_json;
     if rel_cov.is_none() {
         report_json.as_object_mut().unwrap().remove("coverage");
     }
     write(&util::join(&[&rep, "report.json"]), &(serde_json::to_string_pretty(&report_json)? + "\n"))?;
-    let comment = report::comment_markdown(&util::basename(&config.root), &config.root, &v.summary, &v.findings, &v.captures, cov, lang);
+    let comment = report::comment_markdown(&util::basename(&config.root), &config.root, &v.summary, &v.findings, &v.captures, Some(&m), cov, lang);
     write(&util::join(&[&rep, "comment.md"]), &comment)?;
-    let data =
-        report::html_data(&config.root, &v.summary, &v.findings, &v.captures, &v.entries, cov, &l, &report::iso_time(std::time::SystemTime::now()), lang);
+    let data = report::html_data(
+        &config.root,
+        &v.summary,
+        &v.findings,
+        &v.captures,
+        &v.entries,
+        Some(&m),
+        cov,
+        &l,
+        &report::iso_time(std::time::SystemTime::now()),
+        lang,
+    );
     write(&util::join(&[&rep, "report.html"]), &report::render_html(&data))?;
     println!(
         "\n{}\nreport: {} (also report.md, report.json)",
-        report::markdown(&v.findings, &v.summary, &[], &[], None, None, "", lang),
+        report::markdown(&v.findings, &v.summary, &[], &[], None, None, None, "", lang),
         util::join(&[&rep, "report.html"])
     );
     // When the coverage is below the minimum, say where (the CI log is often all one has)

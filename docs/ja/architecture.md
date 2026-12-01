@@ -58,6 +58,7 @@ flowchart LR
 | `cli` | コマンドライン: オプション、手順の順番、レポートの書き出し、`review`・`accept`・`prune`・`snapshot import`、終了コード(0 成功、1 問題・失敗あり、2 エラー) | ほぼすべて |
 | `config` | `pawtrail.json`: lint の対象、コマンド、`env`、`writable`、`vars`、`allow.tests`、`ignore`、`coverage`、`snapshot.generalize` | `patterns`、`snapshot` |
 | `snapshot` | `pawtrail.snap`: 項目(site・kind・via・target・reason)、ファイルの読み書き、どの項目が操作を説明するか、宛先を項目のパターンに一般化すること | `patterns` |
+| `manifest` | `manifest.json`: 入力・記録・テストが起動したプログラム(`run.json`)の SHA-256、実行のたびに変わらないものから作る結果のダイジェスト、実行をどこまで信じてよいか(`Trust`) | `snapshot`、`strace` |
 | `sites` | ソースの行を囲む関数を、修飾した名前で(`file#Type::method`・`file#Class.method`・`file#outer/inner`・`<module>`)。oxc と syn で。項目のキー | `ast` |
 | `patterns` | 宛先のパターン(`*`、`**`、`ホスト:ポート`、`unix:/パス`、`exec` のベース名)と変数(`{tmp}`、`{home}` など) | |
 | `lint` | JavaScript と TypeScript の sink(と、スナップショット以前の `// pawtrail:` 注釈。`snapshot import` のために読む) | `ast`、`lint_rs` |
@@ -91,6 +92,8 @@ flowchart LR
 | `coverage/*.json` | V8(サンドボックスの中) | すべての Node.js プロセスの `NODE_V8_COVERAGE` の出力 |
 | `probe/` | `run` | 記録の自己点検: その strace の記録、JS フックと V8 の記録(README の「記録の自己点検」を参照) |
 | `exit-code` | `run` | テストのコマンドの終了コード |
+| `run.json` | `run`(テストの直後) | 実行だけが知ること: 実行した pawtrail、マシン、テストが起動したプログラムとその SHA-256 |
+| `manifest.json` | `run`、`verify` | 結果が何から作られたか(SHA-256)、結果のダイジェスト、実行をどこまで信じてよいか(`report.json` にも入る) |
 | `tmpdir` | `run` | サンドボックスの `TMPDIR` の場所(OS の一時ディレクトリの中)。`verify` が `{tmp}` を展開し、次の `run` が消すために使う |
 | `report.md`、`comment.md`、`report.html` | `run`、`verify` | レポート。`--lang` の言語で書く |
 | `report.json` | `run`、`verify` | `snapshot`(比べた `pawtrail.snap` の指紋)、`summary`、`findings`、`entries`(スナップショットと、各項目が現れた回数)、`captures`、`coverage`。言語にかかわらず、識別子(判定の ID、設定名)と英語。`review`・`accept`・`prune` が読む |

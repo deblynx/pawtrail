@@ -202,10 +202,58 @@ fn verify_writes_the_reports() {
         .unwrap();
     let text = String::from_utf8_lossy(&r.stdout).into_owned() + &String::from_utf8_lossy(&r.stderr);
     assert_eq!(r.status.code(), Some(0), "{text}");
-    for f in ["report.md", "report.json", "report.html", "comment.md"] {
+    for f in ["report.md", "report.json", "report.html", "comment.md", "manifest.json"] {
         assert!(std::path::Path::new(&format!("{reports}/{f}")).is_file(), "{f}");
     }
     assert!(text.contains("No failures"), "{text}");
+}
+
+/// The manifest of a verify: the inputs and the records by their SHA-256, the result by what does not vary, and how far
+/// to trust the run; the same twice from the same records; records made by hand have no run.json and no self-check
+#[test]
+fn verify_writes_the_manifest_of_the_run() {
+    use pawtrail::manifest::{sha256_file, Manifest};
+    let root = format!("{}/tests/fixtures/good", common::root());
+    let out = TempDir::new("pawtrail-out-");
+    std::fs::create_dir(out.path("hook")).unwrap();
+    std::fs::write(out.path("exit-code"), "0").unwrap();
+    std::fs::write(out.path("strace.log"), "1  execve(\"/usr/bin/node\", [\"node\", \"t.mts\"], 0x0 /* 3 vars */) = 0\n").unwrap();
+    let verify = || {
+        let (code, text) = pawtrail(&["verify", &root, "--out", &out.0]);
+        assert_eq!(code, Some(0), "{text}");
+        let m: Manifest = serde_json::from_str(&std::fs::read_to_string(out.path("manifest.json")).unwrap()).unwrap();
+        m
+    };
+    let m = verify();
+    assert_eq!(m.format, 1);
+    assert_eq!(m.pawtrail.version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(m.pawtrail.sha256, sha256_file(env!("CARGO_BIN_EXE_pawtrail")));
+    assert_eq!(m.records.files.get("strace.log"), sha256_file(&out.path("strace.log")).as_ref());
+    assert_eq!(m.records.files.keys().collect::<Vec<_>>(), ["exit-code", "strace.log"]);
+    let inputs: Vec<&String> = m.inputs.files.files.keys().collect();
+    assert_eq!(inputs, ["pawtrail.json", "pawtrail.snap", "src/app.mts", "test/check.mts"]);
+    assert_eq!(m.inputs.files.files["src/app.mts"], sha256_file(&format!("{root}/src/app.mts")).unwrap());
+    assert_eq!(m.inputs.command, ["node", "--test", "test/check.mts"]);
+    assert!(m.run.is_none() && m.trust.self_check.is_none(), "records made by hand");
+    assert!(m.result.passed && m.result.lines.contains(&"passed true".to_string()), "{:?}", m.result);
+    // the same from the same records; in report.json too
+    let again = verify();
+    assert_eq!(
+        (again.records.digest, again.inputs.files.digest, again.result.digest),
+        (m.records.digest.clone(), m.inputs.files.digest.clone(), m.result.digest.clone())
+    );
+    let report: Value = serde_json::from_str(&std::fs::read_to_string(out.path("report.json")).unwrap()).unwrap();
+    assert_eq!(report["manifest"]["result"]["digest"], m.result.digest.as_str());
+    let md = std::fs::read_to_string(out.path("report.md")).unwrap();
+    assert!(
+        md.contains("## How far to trust this run") && md.contains("| Recording self-check | not run (records made by hand, or by an earlier version) |"),
+        "{md}"
+    );
+    // another record, another digest of the records (the result is the same)
+    std::fs::write(out.path("hook/x.jsonl"), "").unwrap();
+    let other = verify();
+    assert_ne!(other.records.digest, m.records.digest);
+    assert_eq!(other.result.digest, m.result.digest);
 }
 
 /// The language of the reports and of the output: English by default, Japanese with --lang ja or PAWTRAIL_LANG=ja

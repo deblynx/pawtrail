@@ -20,7 +20,8 @@ const HOOK_SOURCE: &str = include_str!("../assets/hook.mjs");
 pub const OUT_MARK: &str = ".pawtrail-out";
 
 /// What an output directory of earlier versions (without the mark) may hold
-const OUT_FILES: [&str; 10] = ["hook", "coverage", "strace.log", "tmpdir", "exit-code", "report.md", "report.json", "report.html", "comment.md", "probe"];
+const OUT_FILES: [&str; 12] =
+    ["hook", "coverage", "strace.log", "tmpdir", "exit-code", "report.md", "report.json", "report.html", "comment.md", "probe", "run.json", "manifest.json"];
 
 pub struct RunPaths {
     pub out: String,
@@ -227,19 +228,20 @@ pub fn run_probe(config: &Config, p: &RunPaths, vars: &Vars, with_node: bool) ->
 
 /// What the probe's records lack: the steps that did not show up (empty when the recording works)
 pub fn check_probe(p: &RunPaths, root: &str, with_node: bool) -> Vec<String> {
+    probe_steps(p, root, with_node).into_iter().filter(|(_, seen)| !seen).map(|(what, _)| what).collect()
+}
+
+/// Every step of the recording self-check, and whether the probe's records show it
+pub fn probe_steps(p: &RunPaths, root: &str, with_node: bool) -> Vec<(String, bool)> {
     let pp = probe_paths(p);
-    let Some(st) = crate::verify::read_strace(&pp.strace, root) else { return vec![format!("{}: missing", pp.strace)] };
+    let Some(st) = crate::verify::read_strace(&pp.strace, root) else { return vec![(format!("{}: missing", pp.strace), false)] };
     let seen = |kind: &str, syscalls: &[&str], target: &dyn Fn(&str) -> bool, denied: bool| {
         st.events.iter().any(|e| e.kind == kind && syscalls.iter().any(|s| e.syscall == *s) && target(&e.target) && (!e.ok) == denied)
     };
     let ends = |name: &'static str| move |t: &str| t.ends_with(&format!("/{name}"));
     let net = |t: &str| t == PROBE_TARGET;
-    let mut missing = vec![];
-    let mut want = |what: &str, ok: bool| {
-        if !ok {
-            missing.push(what.to_string());
-        }
-    };
+    let mut steps = vec![];
+    let mut want = |what: &str, ok: bool| steps.push((what.to_string(), ok));
     want("a write", seen("fs.write", &["open", "openat", "openat2", "creat"], &ends(PROBE_FILE), false));
     want("a mode", seen("fs.write", &["chmod", "fchmodat", "fchmodat2"], &ends(PROBE_FILE), false));
     want("a mode through a descriptor", seen("fs.write", &["fchmod"], &ends(PROBE_FILE), false));
@@ -259,7 +261,46 @@ pub fn check_probe(p: &RunPaths, root: &str, with_node: bool) -> Vec<String> {
             .any(|r| r.kind == "fs.write" && r.target.as_deref().is_some_and(|t| t.ends_with(&format!("/{PROBE_JS}"))));
         want("the JS hook's record of Node's write", hooked);
     }
-    missing
+    steps
+}
+
+/// The machine a run ran on: the system, and the versions of the programs that record it (for the manifest)
+pub fn environment(with_node: bool) -> std::collections::BTreeMap<String, String> {
+    let mut env = std::collections::BTreeMap::new();
+    let os = std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|t| t.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=").map(|v| v.trim_matches('"').to_string())));
+    env.extend(os.map(|v| ("os".to_string(), v)));
+    env.extend(std::fs::read_to_string("/proc/sys/kernel/osrelease").ok().map(|v| ("kernel".to_string(), v.trim().to_string())));
+    let mut tools = vec![("strace", "-V"), ("bwrap", "--version")];
+    if with_node {
+        tools.push(("node", "--version"));
+    }
+    for (tool, arg) in tools {
+        // The versions of the programs that record the run
+        let out = Command::new(tool).arg(arg).stderr(Stdio::null()).output();
+        let first = out.ok().filter(|o| o.status.success()).and_then(|o| String::from_utf8_lossy(&o.stdout).lines().next().map(String::from));
+        // (the version alone: `strace -- version 6.8` is 6.8, `bubblewrap 0.9.0` 0.9.0, `v22.23.5` itself)
+        if let Some(v) = first.as_deref().and_then(version_of) {
+            env.insert(tool.to_string(), v);
+        }
+    }
+    env
+}
+
+/// The version in a program's line of `--version`: the first word that is a version number (`6.8`, `v22.23.5`)
+pub fn version_of(line: &str) -> Option<String> {
+    line.split_whitespace()
+        .find(|w| {
+            w.trim_start_matches('v').split('.').count() >= 2
+                && w.trim_start_matches('v').split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        })
+        .map(String::from)
+}
+
+/// The recording hook, as embedded (its hash goes into the manifest)
+pub fn hook_source() -> &'static str {
+    HOOK_SOURCE
 }
 
 /// The probe itself (`pawtrail __probe [node]`, run in the sandbox by run_probe): every step is expected to work or to be

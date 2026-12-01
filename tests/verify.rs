@@ -430,9 +430,9 @@ fn reports_in_full() {
     summary.functions = Some(pawtrail::verify::Counts { total: 8, covered: 5 });
     summary.branches = Some(pawtrail::verify::Counts { total: 10, covered: 6 });
     for (lang, tag) in [(Lang::En, "en"), (Lang::Ja, "ja")] {
-        let md = markdown(&v.findings, &summary, &v.captures, &v.entries, Some(&coverage), Some(&lint), ROOT, lang);
+        let md = markdown(&v.findings, &summary, &v.captures, &v.entries, None, Some(&coverage), Some(&lint), ROOT, lang);
         common::golden_text(&format!("report/report.{tag}.md"), &md);
-        let comment = comment_markdown("tool", ROOT, &summary, &v.findings, &v.captures, Some(&coverage), lang);
+        let comment = comment_markdown("tool", ROOT, &summary, &v.findings, &v.captures, None, Some(&coverage), lang);
         common::golden_text(&format!("report/comment.{tag}.md"), &comment);
     }
 }
@@ -907,6 +907,14 @@ fn run_a_clean_project_passes_with_the_line_coverage_of_every_process() {
         .map(|c| (c["file"].as_str().unwrap().to_string(), c["lines"].as_u64().unwrap(), c["covered"].as_u64().unwrap()))
         .collect();
     assert_eq!(cov, [("src/app.mts".to_string(), 4, 4)]);
+    // What only the run knows: the machine, the programs the tests ran by their hashes; the self-check, every step seen
+    let m = &report["manifest"];
+    assert!(m["run"]["environment"]["strace"].as_str().is_some_and(|v| v.chars().next().unwrap().is_ascii_digit()), "{m}");
+    let node = m["run"]["programs"].as_array().unwrap().iter().find(|p| p["path"] == "{node}").expect("node, by its variable");
+    assert_eq!(node["sha256"].as_str(), pawtrail::manifest::sha256_file(node["real"].as_str().unwrap()).as_deref());
+    let steps = m["trust"]["selfCheck"].as_array().unwrap();
+    assert!(steps.len() >= 10 && steps.iter().all(|s| s[1] == true), "{steps:?}");
+    assert_eq!((m["trust"]["atFunction"].as_u64(), m["trust"]["atCommand"].as_u64()), (Some(1), Some(1)), "save, and node --test starting the test file");
 }
 
 #[test]
@@ -1297,7 +1305,7 @@ fn a_stack_strace_could_not_follow_is_counted() {
     let v = rust_run(&log).verify();
     assert_eq!(v.summary.cut_stacks, 1);
     golden("rust-cut-stack", &v);
-    let md = pawtrail::report::markdown(&v.findings, &v.summary, &v.captures, &v.entries, None, None, ROOT, pawtrail::lang::Lang::En);
+    let md = pawtrail::report::markdown(&v.findings, &v.summary, &v.captures, &v.entries, None, None, None, ROOT, pawtrail::lang::Lang::En);
     assert!(md.contains("force-frame-pointers"), "{md}");
 }
 

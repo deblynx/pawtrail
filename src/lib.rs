@@ -19,6 +19,7 @@ pub mod coverage;
 pub mod lang;
 pub mod lint;
 pub mod lint_rs;
+pub mod manifest;
 pub mod patterns;
 pub mod report;
 pub mod run;

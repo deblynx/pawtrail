@@ -5,6 +5,7 @@ use crate::classify::{risk_text, rule_text as class_rule_text, RULE_TEXT as CLAS
 use crate::coverage::{line_ranges, FileCoverage};
 use crate::lang::Lang;
 use crate::lint::LintResult;
+use crate::manifest::{short, Manifest};
 use crate::util::{basename, js_cmp, relative, to_fixed1};
 use crate::verify::{basis_text, detail_text, rule_text, Capture, Finding, SeenEntry, Summary, RULES};
 use serde_json::{json, Map, Value};
@@ -52,6 +53,127 @@ fn paren(s: &str, space: bool, lang: Lang) -> String {
 /// The heading of the report, also the first line of the terminal output
 fn title(lang: Lang) -> &'static str {
     lang.pick("# pawtrail results", "# pawtrail の結果")
+}
+
+/// How far to trust the run, row by row (the item, what was found): for report.md, the comment and report.html
+pub fn trust_rows(m: &Manifest, lang: Lang) -> Vec<(String, String)> {
+    let l = lang;
+    let t = &m.trust;
+    let mut rows: Vec<(String, String)> = vec![];
+    let n = |en: &str, ja: &str| l.pick(en, ja).to_string();
+    rows.push((
+        n("Recording self-check", "記録の自己点検"),
+        match &t.self_check {
+            None => n("not run (records made by hand, or by an earlier version)", "なし(手で作った記録か、以前の版の記録)"),
+            Some(steps) => {
+                let lacking: Vec<&str> = steps.iter().filter(|(_, ok)| !ok).map(|(s, _)| s.as_str()).collect();
+                match (lacking.is_empty(), l) {
+                    (true, Lang::En) => format!("all {} steps seen", steps.len()),
+                    (true, Lang::Ja) => format!("{} 手順すべてを確認", steps.len()),
+                    (false, Lang::En) => format!("{} of {} steps seen; not seen: {}", steps.len() - lacking.len(), steps.len(), lacking.join(", ")),
+                    (false, Lang::Ja) => {
+                        format!("{} 手順のうち {} 手順を確認。見えなかったもの: {}", steps.len(), steps.len() - lacking.len(), lacking.join("、"))
+                    }
+                }
+            }
+        },
+    ));
+    let mut cov = vec![];
+    if let (Some(a), Some(b), Some(c)) = (&t.lines, &t.functions, &t.branches) {
+        cov.push(match l {
+            Lang::En => format!(
+                "lines {}, functions {}, branches {}",
+                ratio(a.covered, a.total, "", l),
+                ratio(b.covered, b.total, "", l),
+                ratio(c.covered, c.total, "", l)
+            ),
+            Lang::Ja => {
+                format!("行 {}、関数 {}、分岐 {}", ratio(a.covered, a.total, "", l), ratio(b.covered, b.total, "", l), ratio(c.covered, c.total, "", l))
+            }
+        });
+    }
+    if t.js_sources > 0 {
+        cov.push(match l {
+            Lang::En => format!("{} of {} JavaScript and TypeScript sources measured", t.js_measured, t.js_sources),
+            Lang::Ja => format!("JavaScript と TypeScript のソース {} 件のうち {} 件を計測", t.js_sources, t.js_measured),
+        });
+    }
+    if t.rust_sources > 0 {
+        cov.push(match l {
+            Lang::En => format!("{} Rust sources not measured", t.rust_sources),
+            Lang::Ja => format!("Rust のソース {} 件は計測していない", t.rust_sources),
+        });
+    }
+    rows.push((n("Coverage", "カバレッジ"), cov.join(l.pick("; ", "。"))));
+    let ops = t.at_function + t.at_runtime + t.at_command;
+    rows.push((
+        n("Where the operations came from", "発生箇所"),
+        match l {
+            Lang::En => format!(
+                "of the tool's {ops} operations: {} at a function, {} at <runtime>, {} at <command>; {} stacks cut short",
+                t.at_function, t.at_runtime, t.at_command, t.cut_stacks
+            ),
+            Lang::Ja => format!(
+                "ツールの操作 {ops} 件: 関数まで決めたもの {}、<runtime> {}、<command> {}。途中で切れたスタック {} 件",
+                t.at_function, t.at_runtime, t.at_command, t.cut_stacks
+            ),
+        },
+    ));
+    rows.push((
+        n("Processes", "プロセス"),
+        match l {
+            Lang::En => format!("{} ({} with the JS hook)", t.processes, t.hooked_processes),
+            Lang::Ja => format!("{}(JS フックあり {})", t.processes, t.hooked_processes),
+        },
+    ));
+    rows.push((
+        n("Snapshot", "スナップショット"),
+        match l {
+            Lang::En => format!("{} of {} entries seen; {} sinks in functions with no entry", t.entries_seen, t.entries, t.sinks_without_entry),
+            Lang::Ja => format!("項目 {} 件のうち現れたもの {} 件。項目の無い関数の sink {} 件", t.entries, t.entries_seen, t.sinks_without_entry),
+        },
+    ));
+    if let Some(r) = &m.run {
+        let order = ["os", "kernel", "strace", "bwrap", "node"];
+        let mut env: Vec<(&String, &String)> = r.environment.iter().collect();
+        env.sort_by_key(|(k, _)| order.iter().position(|o| o == k).unwrap_or(order.len()));
+        let env: Vec<String> = env.into_iter().map(|(k, v)| if k == "os" { v.clone() } else { format!("{k} {v}") }).collect();
+        rows.push((n("Machine", "マシン"), env.join(", ")));
+        let mut progs: Vec<String> =
+            r.programs.iter().take(5).map(|p| format!("{} {}", p.path, p.sha256.as_deref().map(short).unwrap_or_else(|| "?".into()))).collect();
+        if r.programs.len() > 5 {
+            progs.push(match l {
+                Lang::En => format!("{} more", r.programs.len() - 5),
+                Lang::Ja => format!("ほか {} 件", r.programs.len() - 5),
+            });
+        }
+        rows.push((n("Programs the tests ran", "テストが起動したプログラム"), progs.join(", ")));
+    }
+    let ran = m.run.as_ref().map(|r| r.pawtrail.describe());
+    rows.push((
+        n("Provenance", "来歴"),
+        match l {
+            Lang::En => format!(
+                "pawtrail {}{}; records {}; inputs {} ({} files); result {}",
+                m.pawtrail.describe(),
+                ran.filter(|r| *r != m.pawtrail.describe()).map(|r| format!(" (the run: {r})")).unwrap_or_default(),
+                short(&m.records.digest),
+                short(&m.inputs.files.digest),
+                m.inputs.files.files.len(),
+                short(&m.result.digest)
+            ),
+            Lang::Ja => format!(
+                "pawtrail {}{}。記録 {}、入力 {}({} ファイル)、結果 {}",
+                m.pawtrail.describe(),
+                ran.filter(|r| *r != m.pawtrail.describe()).map(|r| format!("(実行したもの: {r})")).unwrap_or_default(),
+                short(&m.records.digest),
+                short(&m.inputs.files.digest),
+                m.inputs.files.files.len(),
+                short(&m.result.digest)
+            ),
+        },
+    ));
+    rows
 }
 
 /// The differences from the snapshot, numbered: the new operations (failures) and the entries not seen (reported); for
@@ -138,6 +260,7 @@ pub fn markdown(
     summary: &Summary,
     captures: &[Capture],
     entries: &[SeenEntry],
+    manifest: Option<&Manifest>,
     coverage: Option<&[FileCoverage]>,
     lint: Option<&LintResult>,
     root: &str,
@@ -185,6 +308,14 @@ pub fn markdown(
         });
     }
     out.push(String::new());
+    if let Some(m) = manifest {
+        out.push(l.pick("## How far to trust this run", "## この実行の信頼性").into());
+        out.push(String::new());
+        out.push(l.pick("| Item | Result |", "| 項目 | 結果 |").into());
+        out.push("|---|---|".into());
+        out.extend(trust_rows(m, l).iter().map(|(k, v)| format!("| {} | {} |", c(k), c(v))));
+        out.push(String::new());
+    }
     out.extend(differences(findings, l));
     if !fails.is_empty() {
         out.push(l.pick("## Other failures", "## ほかの失敗").into());
@@ -447,12 +578,14 @@ fn code(s: Option<&str>) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn comment_markdown(
     tool_name: &str,
     root: &str,
     s: &Summary,
     findings: &[Finding],
     captures: &[Capture],
+    manifest: Option<&Manifest>,
     coverage: Option<&[FileCoverage]>,
     lang: Lang,
 ) -> String {
@@ -497,6 +630,12 @@ pub fn comment_markdown(
             Lang::En => format!("| Stacks | {}: {} |", cut_stacks(l), s.cut_stacks),
             Lang::Ja => format!("| スタック | {}: {} 件 |", cut_stacks(l), s.cut_stacks),
         });
+    }
+    if let Some(m) = manifest {
+        // (the rows of the trust section that fit a summary; the rest is in report.md)
+        for (k, v) in trust_rows(m, l).into_iter().filter(|(k, _)| k != l.pick("Snapshot", "スナップショット")) {
+            out.push(format!("| {} | {} |", c(&k), c(&v)));
+        }
     }
     if coverage.is_some() {
         out.push(match l {
@@ -663,6 +802,7 @@ pub fn html_data(
     findings: &[Finding],
     captures: &[Capture],
     entries: &[SeenEntry],
+    manifest: Option<&Manifest>,
     coverage: Option<&[FileCoverage]>,
     lint: &LintResult,
     generated_at: &str,
@@ -737,6 +877,8 @@ pub fn html_data(
         "findings": findings,
         "captures": captures,
         "entries": entries,
+        "trust": manifest.map(|m| trust_rows(m, lang)).unwrap_or_default(),
+        "manifest": manifest,
         "files": files,
         "text": { "rule": rule, "classRule": class_rule, "risk": { "high": risk("high"), "review": risk("review"), "low": risk("low") } },
     })

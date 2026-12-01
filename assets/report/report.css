@@ -166,3 +166,5 @@ tr.detail > td { padding: 6px 12px 12px 28px; background: var(--panel); }
 header .sub.warn { color: var(--bad, #b42318); }
 pre.cmd { margin: 0 0 12px; padding: 8px 12px; border-radius: 6px; background: var(--accent-soft); font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
 .at { font-size: 11px; opacity: 0.8; }
+details { margin: 8px 0; }
+details > summary { cursor: pointer; font-weight: 600; margin: 6px 0; }

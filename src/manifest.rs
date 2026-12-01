@@ -1,0 +1,405 @@
+//! The manifest of a run (`<out>/manifest.json`, also in report.json): what the result was made from, by SHA-256 (the
+//! pawtrail that ran and the one that verified, the machine, the inputs, the programs that ran), the records, the result,
+//! and how far to trust the run. With it, a result can be tied to a commit and a build, and checked again: from the
+//! records without running anything (`verify --manifest`), or by running the tests again (`run --manifest`).
+//!
+//! The result's digest is made from what does not vary from run to run (the verdicts by function, kind, `via` and entry
+//! target, the entries seen, and whether the run passed), not from the records' targets, counts or times: two runs of the
+//! same code on two machines give the same digest when they do the same.
+
+use crate::coverage::FileCoverage;
+use crate::lint::LintResult;
+use crate::snapshot::{generalize, Rules, COMMAND, RUNTIME};
+use crate::strace::StraceResult;
+use crate::util;
+use crate::verify::{Capture, Counts, Finding, SeenEntry, Summary};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::io::Read;
+
+pub const RUN_FILE: &str = "run.json";
+pub const MANIFEST_FILE: &str = "manifest.json";
+/// The version of the manifest's format
+pub const FORMAT: u32 = 1;
+
+pub fn sha256_bytes(b: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(b))
+}
+
+/// The SHA-256 of a file, read in pieces (programs can be large); None when it cannot be read
+pub fn sha256_file(path: &str) -> Option<String> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 16];
+    loop {
+        let n = f.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Some(format!("{:x}", h.finalize()))
+}
+
+/// The digest of named hashes: the SHA-256 of their `name hash` lines, sorted
+pub fn digest(files: &BTreeMap<String, String>) -> String {
+    sha256_bytes(files.iter().map(|(k, v)| format!("{k} {v}\n")).collect::<String>().as_bytes())
+}
+
+/// A pawtrail binary
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Pawtrail {
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// The binary itself
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// The recording hook embedded in it
+    pub hook: String,
+}
+
+impl Pawtrail {
+    /// This pawtrail
+    pub fn this() -> Pawtrail {
+        let exe = std::env::current_exe().ok().map(|p| p.to_string_lossy().into_owned());
+        Pawtrail {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            commit: option_env!("PAWTRAIL_COMMIT").map(String::from),
+            sha256: exe.as_deref().and_then(sha256_file),
+            hook: sha256_bytes(crate::run::hook_source().as_bytes()),
+        }
+    }
+
+    /// `0.1.0 (88ad61e1, sha256 866941ee…)`
+    pub fn describe(&self) -> String {
+        let mut parts = vec![];
+        parts.extend(self.commit.clone());
+        parts.extend(self.sha256.as_ref().map(|s| format!("sha256 {}", short(s))));
+        if parts.is_empty() {
+            self.version.clone()
+        } else {
+            format!("{} ({})", self.version, parts.join(", "))
+        }
+    }
+}
+
+/// A program the tests ran, by the path it was started by and the file it is
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Program {
+    /// With the variables put back (`{node}`, `{root}/target/...`)
+    pub path: String,
+    /// The file, links resolved
+    pub real: String,
+    /// How many times it was started
+    pub runs: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+/// What only `run` knows, while it runs (run.json): the pawtrail that ran, the machine, the programs the tests ran (hashed
+/// right after the tests, before anything could rebuild them)
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct RunFacts {
+    pub pawtrail: Pawtrail,
+    pub environment: BTreeMap<String, String>,
+    pub programs: Vec<Program>,
+}
+
+/// The programs the tests ran: the test command itself (the first process outside the sandbox's own), and every execve
+/// that worked after it
+pub fn programs(strace: &StraceResult, vars: &[(String, String)]) -> Vec<Program> {
+    let mut by_path: BTreeMap<String, usize> = BTreeMap::new();
+    let sandbox = |pid: Option<i64>| pid.and_then(|p| strace.procs.get(&p)).is_none_or(|p| p.sandbox);
+    for p in strace.procs.values().filter(|p| !p.sandbox && sandbox(p.parent)) {
+        // (the command's start is the sandbox's last step, left out of the events)
+        if let Some(exe) = &p.exe {
+            *by_path.entry(exe.clone()).or_default() += 1;
+        }
+    }
+    for e in strace.events.iter().filter(|e| e.kind == "exec" && e.ok) {
+        *by_path.entry(e.target.clone()).or_default() += 1;
+    }
+    let mut out: Vec<Program> = by_path
+        .into_iter()
+        .map(|(path, runs)| {
+            let real = util::realpath(&path).unwrap_or_else(|| path.clone());
+            Program { path: shorten(vars, &path), sha256: sha256_file(&real), real, runs }
+        })
+        .collect();
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// A path with the longest variable's value put back
+fn shorten(vars: &[(String, String)], t: &str) -> String {
+    let mut vars: Vec<&(String, String)> = vars.iter().filter(|(k, v)| k != "cwd" && v.chars().count() > 1).collect();
+    vars.sort_by_key(|(_, v)| std::cmp::Reverse(v.len()));
+    for (k, v) in vars {
+        if t == v || t.starts_with(&format!("{v}/")) {
+            return format!("{{{k}}}{}", &t[v.len()..]);
+        }
+    }
+    t.to_string()
+}
+
+/// Named files and their digest
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Files {
+    pub digest: String,
+    pub files: BTreeMap<String, String>,
+}
+
+impl Files {
+    pub fn of(files: BTreeMap<String, String>) -> Files {
+        Files { digest: digest(&files), files }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Inputs {
+    pub command: Vec<String>,
+    #[serde(flatten)]
+    pub files: Files,
+}
+
+/// The result, by what does not vary from run to run
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Outcome {
+    pub passed: bool,
+    pub failures: usize,
+    pub digest: String,
+    /// What the digest is made of, one line each, sorted: compared line by line, they say what differs
+    pub lines: Vec<String>,
+}
+
+/// How far to trust the run
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Trust {
+    /// The steps of the recording self-check, and whether the records show each (none: the run had no self-check)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_check: Option<Vec<(String, bool)>>,
+    /// The JavaScript and TypeScript sources, and how many of them the coverage measured; the Rust sources (not measured)
+    pub js_sources: usize,
+    pub js_measured: usize,
+    pub rust_sources: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<Counts>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub functions: Option<Counts>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branches: Option<Counts>,
+    /// The tool's operations (not the test code's, not ignored): at a function of the tool, at <runtime>, at <command>
+    pub at_function: usize,
+    pub at_runtime: usize,
+    pub at_command: usize,
+    /// Operations whose stack strace could not follow to the end
+    pub cut_stacks: usize,
+    pub processes: usize,
+    pub hooked_processes: usize,
+    pub entries: usize,
+    pub entries_seen: usize,
+    pub sinks_without_entry: usize,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Manifest {
+    pub format: u32,
+    /// The pawtrail that verified (made this manifest)
+    pub pawtrail: Pawtrail,
+    /// What run.json says: the pawtrail that ran the tests, the machine, the programs (none: records without a run.json)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunFacts>,
+    pub inputs: Inputs,
+    pub records: Files,
+    pub result: Outcome,
+    pub trust: Trust,
+}
+
+/// Every file under a directory, by its path relative to `base` (directories named node_modules or starting with a dot
+/// are left out)
+fn files_under(dir: &str, base: &str, out: &mut BTreeMap<String, String>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<_> = rd.filter_map(|e| e.ok()).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let path = util::join(&[dir, &name]);
+        match e.file_type() {
+            Ok(t) if t.is_dir() && name != "node_modules" && !name.starts_with('.') => files_under(&path, base, out),
+            Ok(t) if t.is_file() => {
+                if let Some(h) = sha256_file(&path) {
+                    out.insert(util::relative(base, &path), h);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The inputs: pawtrail.json, pawtrail.snap, the sources and the test code
+pub fn inputs(root: &str, command: &[String], lint: &LintResult, tests: &[String]) -> Inputs {
+    let mut files = BTreeMap::new();
+    for f in [crate::config::CONFIG_FILE, crate::snapshot::SNAPSHOT_FILE] {
+        if let Some(h) = sha256_file(&util::join(&[root, f])) {
+            files.insert(f.to_string(), h);
+        }
+    }
+    for f in &lint.files {
+        if let Some(h) = sha256_file(f) {
+            files.insert(util::relative(root, f), h);
+        }
+    }
+    for t in tests {
+        files_under(&util::resolve(&[root, t]), root, &mut files);
+    }
+    Inputs { command: command.to_vec(), files: Files::of(files) }
+}
+
+/// The records of a run in its output directory: what strace, the hook, V8, the self-check and run wrote
+pub fn records(out: &str) -> Files {
+    let mut files = BTreeMap::new();
+    for f in ["strace.log", "exit-code", RUN_FILE] {
+        if let Some(h) = sha256_file(&util::join(&[out, f])) {
+            files.insert(f.to_string(), h);
+        }
+    }
+    for d in ["hook", "coverage", "probe"] {
+        files_under(&util::join(&[out, d]), out, &mut files);
+    }
+    Files::of(files)
+}
+
+/// One finding, by what does not vary from run to run
+fn finding_line(f: &Finding, rules: &Rules) -> String {
+    let o = |s: &Option<String>| s.clone().unwrap_or_default();
+    let what = match (&f.entry, f.rule) {
+        (Some(e), _) => e.target.clone(),
+        // (the paths of the records differ from machine to machine)
+        (None, "records-missing") => String::new(),
+        (None, "sandbox-denied") => f.targets.first().map(|t| generalize(f.kind.as_deref().unwrap_or(""), t, &[], rules)).unwrap_or_default(),
+        (None, _) => o(&f.detail),
+    };
+    let via = f.pkg.as_ref().map(|p| format!("via {p}")).unwrap_or_default();
+    [f.rule.to_string(), o(&f.site), o(&f.kind), via, what].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// The result, by what does not vary from run to run
+pub fn outcome(findings: &[Finding], entries: &[SeenEntry], rules: &Rules) -> Outcome {
+    let failures = findings.iter().filter(|f| f.fail).count();
+    let mut lines: Vec<String> = findings.iter().map(|f| finding_line(f, rules)).collect();
+    for e in entries.iter().filter(|e| e.count > 0) {
+        let x = &e.entry;
+        let via = x.via.as_ref().map(|p| format!(" via {p}")).unwrap_or_default();
+        lines.push(format!("seen {} {}{via} {}", x.site, x.kind, x.target));
+    }
+    lines.push(format!("passed {}", failures == 0));
+    lines.sort();
+    lines.dedup();
+    Outcome { passed: failures == 0, failures, digest: sha256_bytes(lines.join("\n").as_bytes()), lines }
+}
+
+/// How far to trust the run, from its result
+pub fn trust(
+    summary: &Summary,
+    findings: &[Finding],
+    captures: &[Capture],
+    lint: &LintResult,
+    coverage: Option<&[FileCoverage]>,
+    self_check: Option<Vec<(String, bool)>>,
+) -> Trust {
+    let tool = captures.iter().filter(|c| c.basis != "allow.tests" && c.basis != "ignore" && c.rule != Some("test-not-allowed"));
+    let (mut at_function, mut at_runtime, mut at_command) = (0, 0, 0);
+    for c in tool {
+        match c.site.as_deref() {
+            Some(RUNTIME) => at_runtime += c.count,
+            Some(COMMAND) => at_command += c.count,
+            _ => at_function += c.count,
+        }
+    }
+    let js: Vec<&String> = lint.files.iter().filter(|f| !f.ends_with(".rs")).collect();
+    Trust {
+        self_check,
+        js_sources: js.len(),
+        js_measured: coverage.unwrap_or(&[]).iter().filter(|c| !c.not_loaded).count(),
+        rust_sources: lint.files.len() - js.len(),
+        lines: summary.lines.clone(),
+        functions: summary.functions.clone(),
+        branches: summary.branches.clone(),
+        at_function,
+        at_runtime,
+        at_command,
+        cut_stacks: summary.cut_stacks,
+        processes: summary.processes,
+        hooked_processes: summary.hooked_processes,
+        entries: summary.entries,
+        entries_seen: summary.entries_seen,
+        sinks_without_entry: findings.iter().filter(|f| f.rule == "uncovered" || f.rule == "executed-unrecorded").count(),
+    }
+}
+
+/// The first characters of a hash, for people
+pub fn short(h: &str) -> String {
+    format!("{}…", h.chars().take(8).collect::<String>())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::snapshot::Entry;
+
+    #[test]
+    fn hashes_and_digests() {
+        assert_eq!(sha256_bytes(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        let files = BTreeMap::from([("b".to_string(), "2".to_string()), ("a".to_string(), "1".to_string())]);
+        assert_eq!(digest(&files), sha256_bytes(b"a 1\nb 2\n"));
+        assert_eq!(sha256_file("/no/such/file"), None);
+        assert_eq!(short("0123456789"), "01234567…");
+    }
+
+    #[test]
+    fn the_outcome_leaves_out_what_varies_from_run_to_run() {
+        let entry = Entry { site: "src/a.mts#f".into(), kind: "fs.write".into(), via: None, target: "{tmp}/x-*".into(), reason: None };
+        let new = |target: &str, count: usize| Finding {
+            rule: "new",
+            fail: true,
+            site: Some("src/a.mts#f".into()),
+            kind: Some("fs.write".into()),
+            targets: vec![target.into()],
+            count,
+            entry: Some(entry.clone()),
+            ..Default::default()
+        };
+        let missing = |path: &str| Finding { rule: "records-missing", fail: true, detail: Some(path.into()), ..Default::default() };
+        let seen = |count| vec![SeenEntry { entry: Entry { site: "src/a.mts#g".into(), ..entry.clone() }, count }];
+        let a = outcome(&[new("{tmp}/x-Ab12Cd", 1), missing("/a/exit-code")], &seen(3), &vec![]);
+        let b = outcome(&[new("{tmp}/x-Zz98Yy", 4), missing("/b/exit-code")], &seen(1), &vec![]);
+        assert_eq!(a, b);
+        assert_eq!(a.lines, ["new src/a.mts#f fs.write {tmp}/x-*", "passed false", "records-missing", "seen src/a.mts#g fs.write {tmp}/x-*"]);
+        // an entry not seen this time is another result
+        assert_ne!(outcome(&[], &seen(0), &vec![]).digest, outcome(&[], &seen(1), &vec![]).digest);
+    }
+
+    #[test]
+    fn versions_of_the_recording_programs() {
+        use crate::run::version_of;
+        assert_eq!(version_of("strace -- version 6.8").as_deref(), Some("6.8"));
+        assert_eq!(version_of("bubblewrap 0.9.0").as_deref(), Some("0.9.0"));
+        assert_eq!(version_of("v22.23.5").as_deref(), Some("v22.23.5"));
+        assert_eq!(version_of("no version here 1.").as_deref(), None);
+    }
+
+    #[test]
+    fn programs_by_path_with_the_variables_put_back() {
+        let log = r#"1  execve("/usr/bin/node", ["node"], 0x0 /* 3 vars */) = 0
+1  vfork() = 2
+2  execve("/no/such/bin/node", ["node"], 0x0 /* 3 vars */) = -1 ENOENT (No such file or directory)
+2  execve("/usr/bin/node", ["node", "x"], 0x0 /* 3 vars */) = 0"#;
+        let st = crate::strace::parse_strace(log, "/r");
+        let vars = vec![("node".to_string(), "/usr/bin/node".to_string()), ("cwd".to_string(), "/".to_string())];
+        let p = programs(&st, &vars);
+        assert_eq!(p.iter().map(|p| (p.path.as_str(), p.runs)).collect::<Vec<_>>(), [("{node}", 2)], "a start that failed is no run");
+    }
+}

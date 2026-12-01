@@ -47,7 +47,9 @@ Both are in this repository under `tests/fixtures/`; see [Example: the fixtures]
 
 ## Reviewing the results
 
-The output goes to `--out` (by default `<dir>/.pawtrail/`): `report.html`, `report.md` and `report.json` (`snapshot`, `summary`, `findings`, `entries`, `captures`, `coverage`; the rows of failures and operations also hold the list of calls, `calls`). They are written again on every `run`, `verify`, `accept` and `prune`. A short summary for a pull request comment, `comment.md`, is written too.
+The output goes to `--out` (by default `<dir>/.pawtrail/`): `report.html`, `report.md` and `report.json` (`snapshot`, `summary`, `findings`, `entries`, `captures`, `coverage`, `manifest`; the rows of failures and operations also hold the list of calls, `calls`). They are written again on every `run`, `verify`, `accept` and `prune`. A short summary for a pull request comment, `comment.md`, is written too.
+
+`manifest.json` says what the result was made from, by SHA-256: the pawtrail that ran and the one that verified (version, commit, binary, embedded hook), the machine (system, kernel, strace, bwrap, Node), the inputs (`pawtrail.json`, `pawtrail.snap`, the sources and the test code), the programs the tests ran (hashed right after the tests, from `run.json`, which `run` writes with the records), the records, and the result: a digest of what does not vary from run to run (the verdicts by function, kind, `via` and entry target, the entries seen, whether it passed), so that two runs of the same code give the same digest when they do the same. With it comes how far to trust the run: the recording self-check, the coverage, how many of the tool's operations were tied to a function (not `<runtime>` or `<command>`), the processes with and without the JS hook, the entries seen. Both are at the top of `report.md`, in the comment and in the "Trust" tab.
 
 In CI (`.github/workflows/pawtrail.yml`), pawtrail audits itself ([pawtrail audits itself](#pawtrail-audits-itself)) and does three things with the report:
 
@@ -64,12 +66,14 @@ The comment is written by a job of its own, separate from the job that runs the 
 | Differences | The new operations (numbered, with the function, its signature on hover, the line, the entry each would add, the targets and the tests; a click opens all its calls), and the entries not seen |
 | Other verdicts | The other failures, and the sinks in functions with no entry |
 | Snapshot | Every entry of `pawtrail.snap`, with how many operations of the run it explained |
+| Trust | How far to trust the run, and the hashes of `manifest.json` (inputs, records, programs, what the result digest is made of) |
 | Observed operations | Every operation, allowed or not, with the verdict and the reason. Filters: verdict, part (the tool / the test code), kind, record (JS / strace), reason. Targets and test names show up to 3 examples ("and N more"); a click on the row or ▸ opens all calls (counted by target, test and arguments, up to 1000 per row). Sorting and opening are buttons, so the keyboard works (Tab, Enter, Space) |
 | Exclusions | What the lines excluded from coverage actually do (the code), the reason for the exclusion, and the classification. Filters: classification, file, reason for the classification |
 | Coverage | Lines, functions and branches per file, and the code that never ran. Choosing a file shows its source with reached / not reached / excluded, and the external operations over it ("Only what matters" narrows it to what is around them) |
 
 `report.md` is the same in text:
 
+0. **How far to trust this run**: the self-check, the coverage, where the operations came from, the processes, the snapshot, the machine, the programs, and the digests of the records, the inputs and the result.
 1. **Differences from the snapshot**: the new operations (failures) and the entries not seen (reported only), numbered, with the commands that accept or remove them.
 2. **Other failures**: per verdict, with the origin, `via` (package or program), process, test name and count. One failure is enough for exit code 1.
 3. **Sinks in functions with no entry**: code that may make an operation the tests never made: never reached (candidates for new tests), or reached without an operation being recorded (in a process without the hook, for example).

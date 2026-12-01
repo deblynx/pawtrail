@@ -205,7 +205,7 @@ pub struct Capture {
     pub calls_omitted: usize,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Counts {
     pub total: usize,
     pub covered: usize,

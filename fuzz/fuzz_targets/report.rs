@@ -56,11 +56,11 @@ fuzz_target!(|data: &[u8]| {
     };
     let lint = pawtrail::lint::LintResult::default();
     for lang in [Lang::En, Lang::Ja] {
-        let _ = pawtrail::report::markdown(&findings, &summary, &captures, &entries, None, Some(&lint), "/r", lang);
-        let c = pawtrail::report::comment_markdown(&part(8), "/r", &summary, &findings, &captures, None, lang);
+        let _ = pawtrail::report::markdown(&findings, &summary, &captures, &entries, None, None, Some(&lint), "/r", lang);
+        let c = pawtrail::report::comment_markdown(&part(8), "/r", &summary, &findings, &captures, None, None, lang);
         assert!(c.encode_utf16().count() <= 60_100);
         let page =
-            pawtrail::report::render_html(&pawtrail::report::html_data("/r", &summary, &findings, &captures, &entries, None, &lint, "1970-01-01T00:00:00.000Z", lang));
+            pawtrail::report::render_html(&pawtrail::report::html_data("/r", &summary, &findings, &captures, &entries, None, None, &lint, "1970-01-01T00:00:00.000Z", lang));
         assert_eq!(page.to_lowercase().matches("</script").count(), 2, "the data ended a script element");
         assert_eq!(page.to_lowercase().matches("<script").count(), 2);
     }

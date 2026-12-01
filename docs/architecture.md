@@ -58,6 +58,7 @@ flowchart LR
 | `cli` | The command line: options, the order of the steps, writing the reports, `review`, `accept`, `prune`, `snapshot import`, the exit code (0 passed, 1 problems or failures, 2 errors) | almost everything |
 | `config` | `pawtrail.json`: what to lint, the command, `env`, `writable`, `vars`, `allow.tests`, `ignore`, `coverage`, `snapshot.generalize` | `patterns`, `snapshot` |
 | `snapshot` | `pawtrail.snap`: the entries (site, kind, via, target, reason), reading and writing the file, which entry explains an operation, and generalizing a target into an entry's pattern | `patterns` |
+| `manifest` | `manifest.json`: SHA-256 of the inputs, the records and the programs the tests ran (`run.json`), the result's digest by what does not vary from run to run, and how far to trust the run (`Trust`) | `snapshot`, `strace` |
 | `sites` | The function a source line is in, by its qualified name (`file#Type::method`, `file#Class.method`, `file#outer/inner`, `<module>`), with oxc and syn: the key of the entries | `ast` |
 | `patterns` | Target patterns (`*`, `**`, `host:port`, `unix:/path`, base names for `exec`) and the variables (`{tmp}`, `{home}`, ...) | |
 | `lint` | The sinks of JavaScript and TypeScript (and the `// pawtrail:` annotations left from before the snapshot, read for `snapshot import`) | `ast`, `lint_rs` |
@@ -91,6 +92,8 @@ Two files in `assets/` are embedded in the binary with `include_str!`:
 | `coverage/*.json` | V8, inside the sandbox | `NODE_V8_COVERAGE` output of every Node.js process |
 | `probe/` | `run` | The recording self-check: its strace records, the JS hook's and V8's (see "Recording self-check" in the README) |
 | `exit-code` | `run` | The exit code of the test command |
+| `run.json` | `run`, after the tests | What only the run knows: the pawtrail that ran, the machine, the programs the tests ran with their SHA-256 |
+| `manifest.json` | `run`, `verify` | What the result was made from, by SHA-256, the result's digest, how far to trust the run (also in `report.json`) |
 | `tmpdir` | `run` | Where the sandbox's `TMPDIR` was (in the OS's temporary directory), so that `verify` can expand `{tmp}` and the next `run` can delete it |
 | `report.md`, `comment.md`, `report.html` | `run`, `verify` | The reports, in the language of `--lang` |
 | `report.json` | `run`, `verify` | `snapshot` (the fingerprint of the `pawtrail.snap` it was compared with), `summary`, `findings`, `entries` (the snapshot, with how often each entry was seen), `captures`, `coverage`. Identifiers (rule ids, settings) and English, whatever the language. `review`, `accept` and `prune` read it |

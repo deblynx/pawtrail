@@ -677,7 +677,7 @@ fn html_a_self_contained_page_with_the_data_embedded_safely() {
         missed: vec![],
     }];
     let lint = LintResult { files: vec![src], ..Default::default() };
-    let data = report::html_data(&dir.0, &summary(), &[], &captures, &[], Some(&coverage), &lint, "1970-01-01T00:00:00.000Z", Lang::En);
+    let data = report::html_data(&dir.0, &summary(), &[], &captures, &[], None, Some(&coverage), &lint, "1970-01-01T00:00:00.000Z", Lang::En);
     let page = report::render_html(&data);
     assert!(page.starts_with("<!doctype html>"));
     assert!(!page.contains("<script src=") && !page.contains("<link "), "nothing loaded from elsewhere");
@@ -690,7 +690,7 @@ fn html_a_self_contained_page_with_the_data_embedded_safely() {
     assert_eq!(back["lang"], "en");
     assert!(page.contains(r#"<html lang="en">"#));
     // In Japanese: the page's language, and the texts the page shows
-    let ja = report::html_data(&dir.0, &summary(), &[], &captures, &[], Some(&coverage), &lint, "1970-01-01T00:00:00.000Z", Lang::Ja);
+    let ja = report::html_data(&dir.0, &summary(), &[], &captures, &[], None, Some(&coverage), &lint, "1970-01-01T00:00:00.000Z", Lang::Ja);
     assert_eq!(ja["lang"], "ja");
     assert_eq!(ja["text"]["rule"]["new"], "新しい操作(スナップショットのどの項目でも説明されない)");
     assert_eq!(ja["text"]["risk"]["review"], "要確認");
@@ -736,7 +736,7 @@ fn comment_a_short_summary_with_a_marker_failures_first() {
             ..Default::default()
         },
     ];
-    let md = report::comment_markdown("x", "/r", &summary(), &findings, &captures, None, Lang::En);
+    let md = report::comment_markdown("x", "/r", &summary(), &findings, &captures, None, None, Lang::En);
     assert!(md.starts_with(&format!("{}\n", report::COMMENT_MARKER)));
     assert!(md.contains("❌ Failures: 1"), "{md}");
     assert!(md.contains("| Lines | 90.0% (9 / 10) |"), "{md}");
@@ -745,7 +745,7 @@ fn comment_a_short_summary_with_a_marker_failures_first() {
     assert!(md.contains("External operations of the tool (1 rows"), "{md}");
     assert!(md.encode_utf16().count() < 60_100);
     // The same in Japanese
-    let md = report::comment_markdown("x", "/r", &summary(), &findings, &captures, None, Lang::Ja);
+    let md = report::comment_markdown("x", "/r", &summary(), &findings, &captures, None, None, Lang::Ja);
     assert!(md.contains("❌ 失敗 1 件"));
     assert!(md.contains("| 行 | 90.0%(9 / 10) |"));
     assert!(md.contains("### スナップショットとの違い"), "{md}");
@@ -802,7 +802,7 @@ fn reports_list_what_never_ran_and_the_exclusions_in_both_languages() {
     s.branches = Some(pawtrail::verify::Counts { total: 4, covered: 3 });
     s.cut_stacks = 2;
 
-    let md = report::markdown(&[], &s, &[], &[], Some(&coverage), Some(&lint), "/r", Lang::En);
+    let md = report::markdown(&[], &s, &[], &[], None, Some(&coverage), Some(&lint), "/r", Lang::En);
     for want in [
         "- Functions: 66.7% (2 / 3), branches: 75.0% (3 / 4)",
         "force-frame-pointers=yes` so that it can follow them): 2",
@@ -815,7 +815,7 @@ fn reports_list_what_never_ran_and_the_exclusions_in_both_languages() {
     ] {
         assert!(md.contains(want), "{want}\n{md}");
     }
-    let md = report::markdown(&[], &s, &[], &[], Some(&coverage), Some(&lint), "/r", Lang::Ja);
+    let md = report::markdown(&[], &s, &[], &[], None, Some(&coverage), Some(&lint), "/r", Lang::Ja);
     for want in [
         "- 関数: 66.7%(2 / 3)、分岐: 75.0%(3 / 4)",
         "でビルドすると辿れる): 2 件",
@@ -828,7 +828,7 @@ fn reports_list_what_never_ran_and_the_exclusions_in_both_languages() {
         assert!(md.contains(want), "{want}\n{md}");
     }
 
-    let comment = report::comment_markdown("x", "/r", &s, &[], &[], Some(&coverage), Lang::En);
+    let comment = report::comment_markdown("x", "/r", &s, &[], &[], None, Some(&coverage), Lang::En);
     assert!(comment.contains("| Stacks | "), "the cut stacks in the comment too: {comment}");
     for want in [
         "| Exclusions | 2 (high 0, check 1, low 1) |",
@@ -838,7 +838,7 @@ fn reports_list_what_never_ran_and_the_exclusions_in_both_languages() {
     ] {
         assert!(comment.contains(want), "{want}\n{comment}");
     }
-    let comment = report::comment_markdown("x", "/r", &s, &[], &[], Some(&coverage), Lang::Ja);
+    let comment = report::comment_markdown("x", "/r", &s, &[], &[], None, Some(&coverage), Lang::Ja);
     for want in ["| 除外 | 2 か所(高 0、要確認 1、低 1) |", "| `src/a.mts` | 70.0% | 66.7% | 75.0% | 4:1 高、6:3 低 |", "除外のうち「高」「要確認」(1 か所)"]
     {
         assert!(comment.contains(want), "{want}\n{comment}");
@@ -860,7 +860,7 @@ fn reports_list_what_never_ran_and_the_exclusions_in_both_languages() {
         })
         .collect();
     for (lang, tail) in [(Lang::En, "… (cut: too long; see report.html)"), (Lang::Ja, "…(長すぎるので省略。report.html を参照)")] {
-        let c = report::comment_markdown("x", "/r", &s, &many, &captures, None, lang);
+        let c = report::comment_markdown("x", "/r", &s, &many, &captures, None, None, lang);
         assert!(c.trim_end().ends_with(tail), "{lang:?}");
         assert!(c.encode_utf16().count() < 60_100);
         assert!(c.contains(lang.pick("1960 more (see report.html)", "ほか 1960 件(report.html を参照)")), "{lang:?}");
@@ -1158,7 +1158,7 @@ fn reports_small_decisions() {
         ..Default::default()
     };
     let s = summary();
-    let md = |findings: &[Finding], lang| report::markdown(findings, &s, &[], &[], None, None, "/r", lang);
+    let md = |findings: &[Finding], lang| report::markdown(findings, &s, &[], &[], None, None, None, "/r", lang);
     let en = md(&[f(Some(""), Some("ENETUNREACH")), f(Some("src/a.mts:3"), None)], Lang::En);
     assert!(en.contains("| An attempt the sandbox denied (ENETUNREACH) | net |  | 1.2.3.4:80 |  |"), "{en}");
     assert!(en.contains("| started by src/a.mts:3 |"), "{en}");
@@ -1166,14 +1166,14 @@ fn reports_small_decisions() {
     assert!(!en.contains("could follow their stack"), "{en}");
     let mut cut = summary();
     cut.cut_stacks = 1;
-    assert!(report::markdown(&[], &cut, &[], &[], None, None, "/r", Lang::En).contains("could follow their stack only part of the way"));
-    let ja = report::comment_markdown("x", "/r", &s, &[f(None, Some("EROFS"))], &[], None, Lang::Ja);
+    assert!(report::markdown(&[], &cut, &[], &[], None, None, None, "/r", Lang::En).contains("could follow their stack only part of the way"));
+    let ja = report::comment_markdown("x", "/r", &s, &[f(None, Some("EROFS"))], &[], None, None, Lang::Ja);
     assert!(ja.contains("| サンドボックスが拒否した試み(EROFS) | net | `1.2.3.4:80` |  |"), "{ja}");
-    let en = report::comment_markdown("x", "/r", &s, &[f(None, Some("EROFS"))], &[], None, Lang::En);
+    let en = report::comment_markdown("x", "/r", &s, &[f(None, Some("EROFS"))], &[], None, None, Lang::En);
     assert!(en.contains("| An attempt the sandbox denied (EROFS) | net | `1.2.3.4:80` |  |"), "{en}");
     // the rows of the tool and of the test code
     let c = |basis: &str| Capture { source: "js", basis: basis.into(), kind: "fs.write".into(), ops: strings(&["writeFile"]), count: 1, ..Default::default() };
-    let both = report::comment_markdown("x", "/r", &s, &[], &[c("annotation src/a.mts:1"), c("allow.tests"), c("allow.tests")], None, Lang::En);
+    let both = report::comment_markdown("x", "/r", &s, &[], &[c("annotation src/a.mts:1"), c("allow.tests"), c("allow.tests")], None, None, Lang::En);
     assert!(both.contains("| Observed external operations | 3 (the tool: 1 rows, the test code: 2 rows) |"), "{both}");
     assert!(!both.contains("Stacks"), "{both}");
 }
@@ -1302,7 +1302,7 @@ fn html_title_escaped_and_the_excluded_code() {
         missed: vec![],
     }];
     let lint = LintResult { files: vec![src], ..Default::default() };
-    let data = report::html_data(&root, &summary(), &[], &[], &[], Some(&coverage), &lint, "1970-01-01T00:00:00.000Z", Lang::En);
+    let data = report::html_data(&root, &summary(), &[], &[], &[], None, Some(&coverage), &lint, "1970-01-01T00:00:00.000Z", Lang::En);
     assert_eq!(data["files"][0]["ignored"][0]["code"], "if (x) {\n  other();");
     let page = report::render_html(&data);
     assert!(page.contains("<title>pawtrail: &lt;b&gt;&amp;&quot;x</title>"), "{}", &page[..300]);
@@ -1444,7 +1444,7 @@ fn jsx_in_javascript_files() {
 fn comments_are_cut_at_their_limits() {
     let fail = |target: String| Finding { rule: "unannotated", fail: true, kind: Some("net".into()), targets: vec![target], count: 1, ..Default::default() };
     let many = |n: usize| -> Vec<Finding> { (0..n).map(|i| fail(format!("10.0.0.{i}:80"))).collect() };
-    let comment = |f: &[Finding]| report::comment_markdown("x", "/r", &summary(), f, &[], None, Lang::En);
+    let comment = |f: &[Finding]| report::comment_markdown("x", "/r", &summary(), f, &[], None, None, Lang::En);
     assert!(!comment(&many(40)).contains("more (see report.html)"));
     assert!(comment(&many(41)).contains("1 more (see report.html)"));
     // one failure whose target makes the comment exactly 60,000 characters long

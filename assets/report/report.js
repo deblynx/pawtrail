@@ -279,6 +279,7 @@
     { id: 'diff', label: t('Differences', '違い'), n: news.length + notSeen.length, bad: news.length > 0, build: buildDiff },
     { id: 'summary', label: t('Other verdicts', 'ほかの判定'), n: otherFails.length, bad: otherFails.length > 0, build: buildSummary },
     { id: 'snap', label: t('Snapshot', 'スナップショット'), n: D.entries.length, build: buildSnapshot },
+    { id: 'trust', label: t('Trust', '信頼性'), build: buildTrust },
     { id: 'ops', label: t('Observed operations', '観測された外部操作'), n: D.captures.length, build: buildOps },
     { id: 'excl', label: t('Exclusions', '除外'), n: exclusions.length, build: buildExclusions },
     { id: 'cov', label: t('Coverage', 'カバレッジ'), n: missed.length || undefined, bad: missed.length > 0, build: buildCoverage },
@@ -390,6 +391,48 @@
             sort: { key: 'site', dir: 1 },
           })
         : h('div', { class: 'tablewrap' }, h('div', { class: 'empty' }, t('No snapshot yet: pawtrail accept --all makes the first one', 'スナップショットはまだありません: pawtrail accept --all で最初のものができます'))),
+    );
+    return { el };
+  }
+
+  // ---------------------------------------------------------------- how far to trust the run, and what it was made from
+  function buildTrust() {
+    const M = D.manifest;
+    const kv = (rows) =>
+      h('div', { class: 'tablewrap' }, h('table', {}, h('tbody', {}, rows.map(([k, v]) => h('tr', {}, h('th', { class: 'static' }, k), h('td', {}, v))))));
+    const hashes = (title, obj) => {
+      const rows = Object.entries(obj || {});
+      return h('details', {}, h('summary', {}, `${title} (${rows.length})`), kv(rows.map(([k, v]) => [h('span', { class: 'mono' }, k), h('span', { class: 'mono' }, v)])));
+    };
+    const el = h(
+      'section',
+      {},
+      h(
+        'p',
+        { class: 'lead' },
+        t(
+          'How far to trust this run, and what its result was made from, by SHA-256. manifest.json holds the same: `pawtrail verify --manifest` checks records against it without running anything, `pawtrail run --manifest` runs the tests again and compares the result.',
+          'この実行をどこまで信じてよいかと、結果が何から作られたか(SHA-256)です。manifest.json に同じものがあります。`pawtrail verify --manifest` は何も走らせずに記録を突き合わせ、`pawtrail run --manifest` はテストを走らせ直して結果を比べます。',
+        ),
+      ),
+      D.trust.length ? kv(D.trust) : h('div', { class: 'tablewrap' }, h('div', { class: 'empty' }, t('No manifest', 'manifest はありません'))),
+      M
+        ? h(
+            'div',
+            {},
+            h('h2', {}, t('Hashes', 'ハッシュ')),
+            kv([
+              [t('Result', '結果'), h('span', { class: 'mono' }, M.result.digest)],
+              [t('Records', '記録'), h('span', { class: 'mono' }, M.records.digest)],
+              [t('Inputs', '入力'), h('span', { class: 'mono' }, M.inputs.digest)],
+              ['pawtrail', h('span', { class: 'mono' }, `${M.pawtrail.version} ${M.pawtrail.commit || ''} ${M.pawtrail.sha256 || ''}`)],
+            ]),
+            hashes(t('Inputs', '入力'), M.inputs.files),
+            hashes(t('Records', '記録'), M.records.files),
+            M.run ? hashes(t('Programs the tests ran', 'テストが起動したプログラム'), Object.fromEntries(M.run.programs.map((p) => [`${p.path} (${p.runs})`, p.sha256 || '?']))) : '',
+            hashes(t('What the result digest is made of', '結果のダイジェストの中身'), Object.fromEntries(M.result.lines.map((l, i) => [String(i + 1), l]))),
+          )
+        : '',
     );
     return { el };
   }
