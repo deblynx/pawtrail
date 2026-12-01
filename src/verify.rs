@@ -75,13 +75,9 @@ pub const RULES: [(&str, &str, &str); 11] = [
     ("coverage-missing", "Coverage has floors but could not be measured", "coverage の下限があるのにカバレッジを測れなかった"),
     ("coverage-below", "Coverage below the floor", "カバレッジが coverage の下限未満"),
     ("coverage-ignore-invalid", "A malformed coverage exclusion", "カバレッジの除外の書き方が正しくない"),
-    ("not-seen", "An entry of the snapshot no operation matched", "どの操作にも当たらなかったスナップショットの項目"),
-    ("uncovered", "A sink in a function with no entry for it, which no test reached", "項目の無い関数の sink で、テストで一度も通らなかったもの"),
-    (
-        "executed-unrecorded",
-        "A sink in a function with no entry for it: the line ran, but no operation was recorded",
-        "項目の無い関数の sink で、行は通ったが操作は記録されなかったもの",
-    ),
+    ("not-seen", "An entry of the snapshot no operation of this run used", "この実行のどの操作にも使われなかったスナップショットの項目"),
+    ("uncovered", "No test reached the line", "テストがその行に到達しなかった"),
+    ("executed-unrecorded", "The line ran, but the operation did not happen", "行は通ったが、操作は起きなかった"),
 ];
 
 pub fn rule_text(rule: &str, lang: Lang) -> &'static str {
@@ -127,7 +123,7 @@ pub struct Finding {
     pub fail: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<&'static str>,
-    /// For a new operation and an entry not seen: its number for `pawtrail accept` and `pawtrail prune`
+    /// For a new operation and an unused entry: its number for `pawtrail accept` and `pawtrail prune`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub number: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -148,7 +144,7 @@ pub struct Finding {
     /// The site's signature, as written
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
-    /// For a new operation: the entry that would explain it (what `pawtrail accept` adds); for an entry not seen: that entry
+    /// For a new operation: the entry that would explain it (what `pawtrail accept` adds); for an unused entry: that entry
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entry: Option<Entry>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1166,8 +1162,8 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
         };
         st.report(f);
     }
-    // Sinks in functions with no entry of their kind: code that may make an operation the tests never made. With line
-    // coverage: were their lines run at all? (dynamic: only coverage can tell)
+    // Untested external operation calls (sinks in functions with no entry of their kind): code that may make an operation the
+    // tests never made. With line coverage: were their lines run at all? (dynamic: only coverage can tell)
     let by_file: HashMap<&str, &FileCoverage> = input.coverage.unwrap_or(&[]).iter().map(|c| (c.file.as_str(), c)).collect();
     for k in &lint.sinks {
         let site = sites.borrow_mut().site(&k.file, &relative(root, &k.file), k.line);
@@ -1198,7 +1194,7 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
             .then_with(|| js_cmp(a.site.as_deref().unwrap_or(""), b.site.as_deref().unwrap_or("")))
             .then_with(|| a.entry.as_ref().map(Entry::key).cmp(&b.entry.as_ref().map(Entry::key)))
     });
-    // The numbers `pawtrail accept` and `prune` take: the new operations, then the entries not seen
+    // The numbers `pawtrail accept` and `prune` take: the new operations, then the unused entries
     for (n, f) in findings.iter_mut().filter(|f| f.entry.is_some()).enumerate() {
         f.number = Some(n + 1);
     }

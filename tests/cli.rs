@@ -533,7 +533,7 @@ fn the_command_line_and_its_exit_codes() {
     let fixtures = format!("{}/tests/fixtures", common::root());
     let (code, text) = pawtrail(&["lint", &format!("{fixtures}/bad")]);
     assert_eq!(code, Some(0), "{text}");
-    assert!(text.contains("lint: 1 file(s), 2 sink(s), 0 problem(s)"), "{text}");
+    assert!(text.contains("lint: 1 file(s), 2 external operation call(s), 0 problem(s)"), "{text}");
     // Annotations left from before the snapshot: not used, and lint says how to move them
     let project = TempDir::new("pawtrail-vars-");
     std::fs::create_dir(project.path("src")).unwrap();
@@ -558,7 +558,7 @@ fn the_command_line_and_its_exit_codes() {
 
 /// The loop of a snapshot, on records made by hand: verify finds a new operation and numbers it; review lists it; accept
 /// adds it (checking --as against the targets seen) and verifies again; numbers from before a change of the snapshot are
-/// refused; prune removes an entry not seen; snapshot import carries the annotations' reasons to the entries
+/// refused; prune removes an unused entry; snapshot import carries the annotations' reasons to the entries
 #[test]
 fn the_snapshot_is_reviewed_and_changed_on_the_command_line() {
     let project = TempDir::new("pawtrail-snap-");
@@ -604,9 +604,12 @@ fn the_snapshot_is_reviewed_and_changed_on_the_command_line() {
     let (code, text) = cmd(&["review"]);
     assert_eq!((code, text.contains("pawtrail.snap changed since the last verify")), (Some(2), true), "{text}");
     let (code, text) = cmd(&["verify"]);
-    assert_eq!(code, Some(0), "an entry not seen is reported only: {text}");
+    assert_eq!(code, Some(0), "an unused entry is reported only: {text}");
     let (_, text) = cmd(&["review"]);
-    assert!(text.contains("Entries not seen (reported only: the tests may not have reached them): 1") && text.contains("[1] exec git"), "{text}");
+    assert!(
+        text.contains("Unused entries (reported only: the tests did not reach them, or the tool no longer does this): 1") && text.contains("[1] exec git"),
+        "{text}"
+    );
     let (code, text) = cmd(&["accept", "1"]);
     assert_eq!((code, text.contains("1 is not a new operation")), (Some(2), true), "{text}");
     // import: the reason of load's annotation goes to its entry; save's entry has one already

@@ -3,7 +3,7 @@
 **Failures: 9**
 
 - Records: 9 from the JS hook, 4 from strace (2 processes, 1 of them with the JS hook)
-- Snapshot: 3 entries, 1 of them seen in this run; sinks: 3
+- Snapshot: 3 entries, 1 of them used in this run; external operation calls: 3
 - Line coverage (all processes): 75.0% (30 / 40 lines)
 - Functions: 62.5% (5 / 8), branches: 60.0% (6 / 10)
 
@@ -21,14 +21,14 @@ New operations (failures: no entry of pawtrail.snap explains them): 7
 | 6 | `src/b.mts#b` (src/b.mts:6) | net |  |  |  |  | 1 |
 | 7 | `src/c.mts#go` (src/c.mts:1) | net | evil | `1.2.3.4:443` | 1.2.3.4:443 |  | 1 |
 
-Entries not seen (reported only: the tests may not have reached them): 2
+Unused entries (reported only: the tests did not reach them, or the tool no longer does this): 2
 
 | # | Site | Kind | Via | Target | Reason |
 |---|---|---|---|---|---|
 | 8 | `src/a.mts#c` | net | undici | `*` | r |
 | 9 | `src/a.mts#w` | fs.write |  | `{tmp}/out/**` | r |
 
-Accept in the terminal, by number: `pawtrail accept <n>…` (`--as <pattern>` widens the target, `--reason <text>` says why); remove entries not seen with `pawtrail prune <n>…`. Then commit pawtrail.snap.
+Accept in the terminal, by number: `pawtrail accept <n>…` (`--as <pattern>` widens the target, `--reason <text>` says why); remove unused entries with `pawtrail prune <n>…`. Then commit pawtrail.snap.
 
 ## Other failures
 
@@ -37,12 +37,14 @@ Accept in the terminal, by number: `pawtrail accept <n>…` (`--as <pattern>` wi
 | Test code outside allow.tests | fs.write | writeFile | {home}/x | test/a.test.mts |  |  |  | 1 |
 | An attempt the sandbox denied (EROFS) | fs.write | openat | {home}/.x | <runtime> |  | node t.mts |  | 1 |
 
-## Reported: sinks in functions with no entry for them
+## Reported: untested external operation calls
+
+Calls in the code that may make an external operation, which no test made and no entry of the snapshot covers. Add a test that makes the operation (or remove the code if nothing uses it).
 
 | Site | Kind | API | State |
 |---|---|---|---|
-| src/a.mts#d (src/a.mts:50) | dynamic | eval | A sink in a function with no entry for it, which no test reached |
-| src/b.mts#b (src/b.mts:4) | exec | child_process.spawn | A sink in a function with no entry for it, which no test reached |
+| src/a.mts#d (src/a.mts:50) | dynamic | eval | No test reached the line |
+| src/b.mts#b (src/b.mts:4) | exec | child_process.spawn | No test reached the line |
 
 ## Coverage
 

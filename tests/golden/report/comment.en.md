@@ -9,7 +9,7 @@
 | Functions | 62.5% (5 / 8) |
 | Branches | 60.0% (6 / 10) |
 | Observed external operations | 12 (the tool: 11 rows, the test code: 1 rows) |
-| Snapshot | 3 entries, 1 of them seen (3 sinks) |
+| Snapshot | 3 entries, 1 of them used (3 external operation calls) |
 | Exclusions | 3 (high 1, check 1, low 1) |
 
 ### Differences from the snapshot
@@ -26,14 +26,14 @@ New operations (failures: no entry of pawtrail.snap explains them): 7
 | 6 | `src/b.mts#b` (src/b.mts:6) | net |  |  |  |  | 1 |
 | 7 | `src/c.mts#go` (src/c.mts:1) | net | evil | `1.2.3.4:443` | 1.2.3.4:443 |  | 1 |
 
-Entries not seen (reported only: the tests may not have reached them): 2
+Unused entries (reported only: the tests did not reach them, or the tool no longer does this): 2
 
 | # | Site | Kind | Via | Target | Reason |
 |---|---|---|---|---|---|
 | 8 | `src/a.mts#c` | net | undici | `*` | r |
 | 9 | `src/a.mts#w` | fs.write |  | `{tmp}/out/**` | r |
 
-Accept in the terminal, by number: `pawtrail accept <n>…` (`--as <pattern>` widens the target, `--reason <text>` says why); remove entries not seen with `pawtrail prune <n>…`. Then commit pawtrail.snap.
+Accept in the terminal, by number: `pawtrail accept <n>…` (`--as <pattern>` widens the target, `--reason <text>` says why); remove unused entries with `pawtrail prune <n>…`. Then commit pawtrail.snap.
 
 ### Other failures
 
@@ -49,12 +49,12 @@ Accept in the terminal, by number: `pawtrail accept <n>…` (`--as <pattern>` wi
 | `src/a.mts` | 75.0% | 62.5% | 60.0% | 2:1 low, 9:1 high, 20:1 , 30:1 check, 3:1 high |
 | `src/lines.mts` | 97.5% | 62.5% | 60.0% |  |
 
-<details><summary>Sinks in functions with no entry for them (2)</summary>
+<details><summary>Untested external operation calls (2)</summary>
 
 | Site | Kind | State |
 |---|---|---|
-| `src/a.mts#d` | dynamic | A sink in a function with no entry for it, which no test reached |
-| `src/b.mts#b` | exec | A sink in a function with no entry for it, which no test reached |
+| `src/a.mts#d` | dynamic | No test reached the line |
+| `src/b.mts#b` | exec | No test reached the line |
 
 </details>
 

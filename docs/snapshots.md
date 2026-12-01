@@ -65,7 +65,7 @@ When the innermost frame outside the packages is **test code**, the operation is
 
 A function's signature (its parameters and return type) is not part of the key: it is shown in the reports, and a
 change of a parameter does not change the snapshot. Moving or renaming a function moves its entries: the old ones show
-up as not seen, the new ones as new, and one `accept` and one `prune` settle it.
+up as unused, the new ones as new, and one `accept` and one `prune` settle it.
 
 ### Targets
 
@@ -127,15 +127,15 @@ The terminal is where a snapshot changes; the HTML report only shows.
 | Command | What it does |
 |---|---|
 | `pawtrail run` | Runs the tests in the sandbox, records them, then verifies |
-| `pawtrail verify` | Compares the records of the last run with the snapshot: **new** operations (no entry explains them) and entries **not seen**, numbered. Writes the reports. Exit code 1 when there is a new operation, or another failure (below) |
+| `pawtrail verify` | Compares the records of the last run with the snapshot: **new** operations (no entry explains them) and **unused** entries, numbered. Writes the reports. Exit code 1 when there is a new operation, or another failure (below) |
 | `pawtrail review` | Lists the differences of the last verify in the terminal: numbered, grouped by site with the function's signature, with the target examples, the tests and the line |
 | `pawtrail accept <n>…` | Adds the numbered new operations to the snapshot, then verifies again. `--as <pattern>` widens the target; `--reason <text>` records why. `--all` accepts every new operation (a tool's first snapshot) |
-| `pawtrail prune <n>…` | Removes the numbered entries not seen, then verifies again. `--all` removes them all |
+| `pawtrail prune <n>…` | Removes the numbered unused entries, then verifies again. `--all` removes them all |
 | `pawtrail snapshot import` | Once, when moving from annotations: carries each annotation's reason to the entries of its function (below) |
 
 The numbers come from the last `verify` (in `report.json`, with a fingerprint of the snapshot it compared with), and
 are the same in the terminal, in report.html and in the pull request's comment: the new operations first, then the
-entries not seen. `accept`, `prune` and `review` refuse numbers once the snapshot has changed since that verify;
+unused entries. `accept`, `prune` and `review` refuse numbers once the snapshot has changed since that verify;
 `accept` and `prune` verify again themselves, so the next numbers are ready. The numbers in a pull request's comment
 belong to that run: a person runs the tests (or `pawtrail verify` on the run's records) before accepting.
 
@@ -146,8 +146,8 @@ belong to that run: a person runs the tests (or `pawtrail verify` on the run's r
 | A new operation (no entry explains it) | failure |
 | Test code outside `allow.tests` | failure |
 | An attempt the sandbox denied; no or broken records; failed tests; coverage below its floors, or not measured; a malformed coverage exclusion | failure (as before) |
-| An entry not seen | reported only (the tests may not have reached it; coverage tells whether its function ran) |
-| A sink in a function with no entry of its kind | reported only: never reached, or reached without an operation being recorded (the lint still finds the sinks, so the report shows code that may make an operation the tests never made) |
+| An unused entry | reported only (the tests may not have reached it; coverage tells whether its function ran) |
+| An untested external operation call (a sink in a function with no entry of its kind) | reported only: never reached, or reached without an operation being recorded (the lint still finds the sinks, so the report shows code that may make an operation the tests never made) |
 
 An operation is new whether it is a different target, a different kind, a different `via` or a different site: the
 snapshot says which function does what, so the same write from a new place is a change to review.

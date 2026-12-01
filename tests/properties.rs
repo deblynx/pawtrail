@@ -392,7 +392,7 @@ proptest! {
             prop_assert_eq!(found, captured, "{}", rule);
         }
         prop_assert!(v.findings.iter().all(|f| f.fail || ["uncovered", "executed-unrecorded", "not-seen"].contains(&f.rule)));
-        // the numbers: 1, 2, ... over the new operations, then the entries not seen
+        // the numbers: 1, 2, ... over the new operations, then the unused entries
         let numbers: Vec<usize> = v.findings.iter().filter_map(|f| f.number).collect();
         prop_assert_eq!(numbers, (1..=v.findings.iter().filter(|f| f.entry.is_some()).count()).collect::<Vec<_>>());
         let mut accepted = run::snapshot();

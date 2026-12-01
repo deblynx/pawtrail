@@ -107,8 +107,8 @@ The records written inside the sandbox (`hook/`, `coverage/`) can be changed by 
 2. For each hook record: who made it (`Who`): the innermost frame outside the packages, mapped to its function (`sites`), with the package of the innermost frame as `via`; test code by its file. Then decide: `ignore`, a connection inside a call judged already (`fetch`), a follow-up of an earlier write (`rm -r`), `allow.tests` for test code, else an entry of the snapshot that explains it, or a new operation; and match it with the syscall behind it in strace's record. The matching uses indexes by process and target, so that it stays linear.
 3. For each strace operation that no hook record explains: in a Rust process, who made it by its stack (`symbolize`); in a process with the hook, `<runtime>` (seen only by strace); in a process without the hook, the function that started the process (from the hook's record of the start or the spawn's stack), or `<command>`, with the program as `via`. Then the same decision.
 4. Attempts the sandbox denied (`EROFS`, `ENETUNREACH`, ...), missing records, a failed test command, coverage floors and malformed exclusions become findings too.
-5. Entries that explained nothing, and sinks in functions with no entry of their kind (by coverage: never reached, or reached without a record), become reported-only findings.
-6. Sort: findings by the order of `RULES`, then by site; number the new operations, then the entries not seen; captures by failure, then by what allowed them. A new operation's entry has its target generalized (`snapshot::generalize`, with the prefixes of the run's `mkdtemp` calls).
+5. Entries that explained nothing (unused entries), and untested external operation calls (sinks in functions with no entry of their kind; by coverage: never reached, or reached without a record), become reported-only findings.
+6. Sort: findings by the order of `RULES`, then by site; number the new operations, then the unused entries; captures by failure, then by what allowed them. A new operation's entry has its target generalized (`snapshot::generalize`, with the prefixes of the run's `mkdtemp` calls).
 
 ## Where to change what
 

@@ -7,11 +7,13 @@ snapshot	スナップショット
 the snapshot file `pawtrail.snap`	スナップショットファイル `pawtrail.snap`
 annotation (the comments the snapshot replaced)	注釈
 a new operation	新しい操作
-an entry not seen	現れなかった項目
+an unused entry	使われなかった項目
+an entry used (in a run)	使われた項目
 recording self-check	記録の自己点検
-provenance	来歴
+checking a result again	結果の再検証
 manifest	manifest
-sink	sink
+sink	外部操作の呼び出し
+an untested external operation call	テストされていない外部操作の呼び出し
 verdict	判定
 kind	種類
 target (of an entry)	対象
@@ -30,6 +32,6 @@ the JS hook	JS フック
 sandbox	サンドボックス
 exclusion	除外
 coverage	カバレッジ
-mutant	ミュータント
-a surviving mutant	生き残ったミュータント
+mutant	mutant(英語のまま)
+a surviving mutant (one no test caught)	検出漏れ(の mutant)
 caught, missed, unviable, timeout (cargo-mutants' outcomes)	caught・missed・unviable・timeout(英語のまま)

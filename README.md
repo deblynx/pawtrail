@@ -6,14 +6,14 @@ pawtrail runs a tool's tests in a sandbox, records every external operation they
 
 ```console
 $ pawtrail run tests/fixtures/good
-lint: 1 file(s), 1 sink(s), 0 problem(s)
+lint: 1 file(s), 1 external operation call(s), 0 problem(s)
   (the output of the tests)
 # pawtrail results
 
 **No failures**
 
 - Records: 2 from the JS hook, 3 from strace (2 processes, 1 of them with the JS hook)
-- Snapshot: 2 entries, 2 of them seen in this run; sinks: 1
+- Snapshot: 2 entries, 2 of them used in this run; external operation calls: 1
 - Line coverage (all processes): 100.0% (4 / 4 lines)
 - Functions: 100.0% (1 / 1), branches: - (0 / 0)
 ```
@@ -29,7 +29,7 @@ New operations (failures: no entry of pawtrail.snap explains them): 3
 | 2 | `src/app.mts#sneaky` (src/app.mts:11) | fs.write |  | `{home}/.pawtrail-fixture-leak` | {home}/.pawtrail-fixture-leak | does something sneaky | 1 |
 | 3 | `src/app.mts#sneaky` (src/app.mts:14) | net |  | `192.0.2.1:80` | 192.0.2.1:80 | does something sneaky | 1 |
 
-Entries not seen (reported only: the tests may not have reached them): 1
+Unused entries (reported only: the tests did not reach them, or the tool no longer does this): 1
 
 | # | Site | Kind | Via | Target | Reason |
 | 4 | `src/app.mts#save` | fs.write |  | `{out}/only-here/**` | writes the output file |
@@ -64,8 +64,8 @@ The comment is written by a job of its own, separate from the job that runs the 
 
 | Tab | What it shows |
 |---|---|
-| Differences | The new operations (numbered, with the function, its signature on hover, the line, the entry each would add, the targets and the tests; a click opens all its calls), and the entries not seen |
-| Other verdicts | The other failures, and the sinks in functions with no entry |
+| Differences | The new operations (numbered, with the function, its signature on hover, the line, the entry each would add, the targets and the tests; a click opens all its calls), and the unused entries |
+| Other verdicts | The other failures, and the untested external operation calls |
 | Snapshot | Every entry of `pawtrail.snap`, with how many operations of the run it explained |
 | Trust | How far to trust the run, and the hashes of `manifest.json` (inputs, records, programs, what the result digest is made of) |
 | Observed operations | Every operation, allowed or not, with the verdict and the reason. Filters: verdict, part (the tool / the test code), kind, record (JS / strace), reason. Targets and test names show up to 3 examples ("and N more"); a click on the row or ▸ opens all calls (counted by target, test and arguments, up to 1000 per row). Sorting and opening are buttons, so the keyboard works (Tab, Enter, Space) |
@@ -75,9 +75,9 @@ The comment is written by a job of its own, separate from the job that runs the 
 `report.md` is the same in text:
 
 0. **How far to trust this run**: the self-check, the coverage, where the operations came from, the processes, the snapshot, the machine, the programs, and the digests of the records, the inputs and the result.
-1. **Differences from the snapshot**: the new operations (failures) and the entries not seen (reported only), numbered, with the commands that accept or remove them.
+1. **Differences from the snapshot**: the new operations (failures) and the unused entries (reported only), numbered, with the commands that accept or remove them.
 2. **Other failures**: per verdict, with the origin, `via` (package or program), process, test name and count. One failure is enough for exit code 1.
-3. **Sinks in functions with no entry**: code that may make an operation the tests never made: never reached (candidates for new tests), or reached without an operation being recorded (in a process without the hook, for example).
+3. **Untested external operation calls**: calls in the code that may make an external operation, which no test made and no entry covers: never reached (candidates for new tests), or reached without the operation happening (in a process without the hook, for example).
 3. **Coverage**: the coverage of all processes (child processes and workers included) merged. Per file: the share of lines, functions and branches, the sinks not reached, and the lines not reached. Then **the code that never ran**: functions never called and branches never taken (if/else, ?:, the right side of && || ??, catch, ...), with the location and the first line of the code (only the outermost ones). Last, the excluded lines and their reasons.
    The code that never ran and the excluded lines get a **classification** by generic static rules that look only at the shape of the code (`src/classify.rs`, the first rule that matches wins):
 
@@ -110,9 +110,9 @@ In `tests/fixtures/good`, "the tool" has two rows:
 Review in this order:
 
 1. **`pawtrail.snap` and `pawtrail.json` in the pull request's diff.** A line added to `pawtrail.snap` is a function that now makes an external operation; a line removed, one that no longer does. For a new entry: is it needed, is the target narrow, is the reason sound?
-2. **The differences and the other failures.** A new operation: fix the code, or, if it is intended, accept it (`pawtrail accept <n> --reason …`), which adds the entry that step 1 then reviews. An entry not seen: the tests no longer reach it, or the code no longer does it (`pawtrail prune <n>`).
+2. **The differences and the other failures.** A new operation: fix the code, or, if it is intended, accept it (`pawtrail accept <n> --reason …`), which adds the entry that step 1 then reviews. An unused entry: the tests no longer reach it, or the code no longer does it (`pawtrail prune <n>`).
 3. **"The tool" in the list of every capture.** What actually happened, next to the reason it was allowed. Watch the rows that a broad pattern lets through (`*`, `**`).
-4. **The sinks in functions with no entry, and the coverage.** Look at the sinks not reached and the lines before them that did not run, and decide whether to add tests.
+4. **The untested external operation calls, and the coverage.** Look at the calls not reached and the lines before them that did not run, and decide whether to add tests.
 
 ## Requirements
 
@@ -133,13 +133,13 @@ cargo build --release   # target/release/pawtrail (one binary; the recording hoo
 
 | Command | What it does |
 |---|---|
-| `lint [dir] [--json]` | Lists the sinks (places in the source that may make an external operation). No sandbox |
+| `lint [dir] [--json]` | Lists the external operation calls in the source (the sinks). No sandbox |
 | `run [dir] [--out <dir>]` | `lint`, then runs the tests in the sandbox, records them, and checks the records against the snapshot |
 | `verify [dir] [--out <dir>]` | Checks the records of the last `run` again (after a change to the snapshot or the settings) |
 | `run`, `verify` with `--manifest <file>` | Then compares with that `manifest.json`: `verify` checks, without running anything, that the records and the inputs are the manifest's and that they give the same result; `run` runs the tests again and checks that the same inputs give the same result. The exit code says whether the result is reproduced (0) or not (1); see [docs/provenance.md](docs/provenance.md) |
 | `review [dir]` | Lists the differences the last `verify` found: numbered, grouped by function (with its signature), with the targets, the tests and the line |
 | `accept <n>… [dir] [--as <pattern>] [--reason <text>]` | Adds the numbered new operations to `pawtrail.snap`, then verifies again. `--as` gives the entry a wider target pattern (it must match every target seen), `--reason` says why. `--all` accepts every new operation (a tool's first snapshot) |
-| `prune <n>… [dir]` | Removes the numbered entries not seen from `pawtrail.snap`, then verifies again. `--all` removes every one |
+| `prune <n>… [dir]` | Removes the numbered unused entries from `pawtrail.snap`, then verifies again. `--all` removes every one |
 | `snapshot import [dir]` | Carries the reasons of `// pawtrail:` annotations to the entries of their functions, once, when moving from annotations (see [docs/snapshots.md](docs/snapshots.md#from-annotations-to-a-snapshot)) |
 
 `dir` is the directory of `pawtrail.json` (by default the current directory). The records and the reports (`report.html`, `report.md`, `report.json`, `comment.md`) go to `--out` (by default `<dir>/.pawtrail/`). `--report <dir>` writes only the reports there (`review`, `accept` and `prune` read `report.json` from there). `lint --json` prints the sinks as JSON.
@@ -217,8 +217,8 @@ The parent process of `node --test` (the test runner) does not get the recording
 | Coverage below the floor | failure | Only when `lines`, `functions` or `branches` is set in `coverage` |
 | A malformed coverage exclusion | failure | A `// coverage: ignore` without a reason (after ` -- `), or a `start` without a `stop` (or the reverse) |
 | An entry no operation matched | reported only | The tests did not reach it this time, or the code no longer does it (`pawtrail prune`) |
-| A sink in a function with no entry, which no test reached | reported only | The sink's line did not run. `dynamic` is judged by line coverage only |
-| A sink in a function with no entry: the line ran, but no operation was recorded | reported only | An operation in a process without the hook, for example, or a call that made none |
+| An untested external operation call: no test reached the line | reported only | The call's line did not run. `dynamic` is judged by line coverage only |
+| An untested external operation call: the line ran, but the operation did not happen | reported only | An operation in a process without the hook, for example, or a call that made none |
 
 ## How it works
 
@@ -264,7 +264,7 @@ cargo test --release --no-run && ./target/release/pawtrail run .
 ```
 
 - The tests that nest the sandbox (the two that actually audit the fixtures) skip themselves there: a process can have only one tracer, so strace cannot run under strace. The other tests (verification, lint, classification, reports, CLI, preparing a run) are audited.
-- Its snapshot (`pawtrail.snap`, 14 entries) is what the tests make pawtrail do: preparing a run, writing the reports and the snapshot, removing the previous temporary directory (with `rm`), creating a writable directory, and what cargo does to run the tests (`<command>`, via `cargo`). Starting the sandbox and the recording self-check are reached only by the tests that cannot be nested: they are not in the snapshot, and the report lists their sinks as in a function with no entry.
+- Its snapshot (`pawtrail.snap`, 14 entries) is what the tests make pawtrail do: preparing a run, writing the reports and the snapshot, removing the previous temporary directory (with `rm`), creating a writable directory, and what cargo does to run the tests (`<command>`, via `cargo`). Starting the sandbox and the recording self-check are reached only by the tests that cannot be nested: they are not in the snapshot, and the report lists their sinks as untested external operation calls.
 - The tests of the JS hook (`tests/hook.rs`, and the ones that check it hides secrets) start a Node.js with the hook directly. To the audit, that Node.js's operations look like those of a process without the hook (its hook writes its records outside the audit), so they are put to the test that started it, and `allow.tests` lets them write in the temporary directory, start `true` and `sh`, and connect on the loopback. So for the bwrap that the tests start to check for it (its mount points, and the user namespace's maps in `/proc`).
 - The directories the tests give pawtrail are variables of its `pawtrail.json`: `{out}` (given with `--out` and `--report`; the tests make them as `{tmp}/pawtrail-out-*`) and `{project}` (a project with its `pawtrail.json` and `pawtrail.snap`). So the entries say `{out}/**` and `{project}/pawtrail.snap`, not `**`.
 - pawtrail's own `mkdtemp` (Rust) names its directories with 6 random letters and digits: a rule of `snapshot.generalize` makes them `*`. The tests' temporary directories end in a run of digits, which the built-in rules make `*`.
@@ -283,7 +283,7 @@ cargo test --release --no-run && ./target/release/pawtrail run .
 
 ```bash
 cargo build --release
-./target/release/pawtrail lint tests/fixtures/bad   # the sinks (the lint cannot see the fetch)
+./target/release/pawtrail lint tests/fixtures/bad   # the external operation calls (the lint cannot see the fetch)
 ./target/release/pawtrail run tests/fixtures/good   # no failures (exit code 0)
 ./target/release/pawtrail run tests/fixtures/bad    # 5 failures (exit code 1)
 ```
@@ -292,7 +292,7 @@ cargo build --release
 |---|---|
 | A write into the home directory | a new operation of `src/app.mts#sneaky`; the sandbox denied it (EROFS) |
 | A `fetch` that slips past the lint | a new operation of `src/app.mts#sneaky`; the sandbox denied it (ENETUNREACH) |
-| A snapshot that is too narrow | a new operation of `src/app.mts#save` (`{tmp}/bad-*/a.txt`), and its entry not seen |
+| A snapshot that is too narrow | a new operation of `src/app.mts#save` (`{tmp}/bad-*/a.txt`), and its unused entry |
 
 The reports are written to `tests/fixtures/<name>/.pawtrail/` (change it with `--out`).
 
@@ -332,7 +332,7 @@ Matching syscalls with the JS hook's records uses indexes by process and target 
 
 ## Limitations
 
-- Only what the tests reach is recorded. The entries not seen and the sinks in functions with no entry show the gaps.
+- Only what the tests reach is recorded. The unused entries and the untested external operation calls show the gaps.
 - The lint reads one file at a time, without types. A module passed as an argument, `globalThis[a computed name]` and the like are invisible to it; the records of the run make up for that.
 - The JS hook can be bypassed. Matching with strace finds that as "seen only by strace".
 - Matching strace with the hook is approximate: host names and IP addresses are matched by port, and the children of `rm -r` and `mkdtemp` by path prefix.

@@ -380,7 +380,7 @@ fn reports_in_full() {
     ]
     .join("\n");
     let mut lint = lint();
-    // a sink in a function with no entry, whose line ran (b.mts is not in the coverage below: never reached)
+    // an untested external operation call whose line ran (b.mts is not in the coverage below: never reached)
     lint.sinks.push(Sink { file: "/r/src/a.mts".into(), line: 50, kind: "dynamic", api: "eval".into() });
     lint.sinks.push(Sink { file: "/r/src/b.mts".into(), line: 4, kind: "exec", api: "child_process.spawn".into() });
     let missed = |line: usize, kind: &'static str, name: Option<&str>, risk: Option<(&'static str, &'static str)>| Missed {

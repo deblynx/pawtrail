@@ -129,8 +129,10 @@ pub fn trust_rows(m: &Manifest, lang: Lang) -> Vec<(String, String)> {
     rows.push((
         n("Snapshot", "スナップショット"),
         match l {
-            Lang::En => format!("{} of {} entries seen; {} sinks in functions with no entry", t.entries_seen, t.entries, t.sinks_without_entry),
-            Lang::Ja => format!("項目 {} 件のうち現れたもの {} 件。項目の無い関数の sink {} 件", t.entries, t.entries_seen, t.sinks_without_entry),
+            Lang::En => format!("{} of {} entries used; {} untested external operation calls", t.entries_seen, t.entries, t.sinks_without_entry),
+            Lang::Ja => {
+                format!("項目 {} 件のうち使われたもの {} 件。テストされていない外部操作の呼び出し {} 件", t.entries, t.entries_seen, t.sinks_without_entry)
+            }
         },
     ));
     if let Some(r) = &m.run {
@@ -151,7 +153,7 @@ pub fn trust_rows(m: &Manifest, lang: Lang) -> Vec<(String, String)> {
     }
     let ran = m.run.as_ref().map(|r| r.pawtrail.describe());
     rows.push((
-        n("Provenance", "来歴"),
+        n("Digests", "ダイジェスト"),
         match l {
             Lang::En => format!(
                 "pawtrail {}{}; records {}; inputs {} ({} files); result {}",
@@ -176,7 +178,7 @@ pub fn trust_rows(m: &Manifest, lang: Lang) -> Vec<(String, String)> {
     rows
 }
 
-/// The differences from the snapshot, numbered: the new operations (failures) and the entries not seen (reported); for
+/// The differences from the snapshot, numbered: the new operations (failures) and the unused entries (reported); for
 /// the reports and for `pawtrail review`
 pub fn differences(findings: &[Finding], lang: Lang) -> Vec<String> {
     let l = lang;
@@ -223,14 +225,14 @@ pub fn differences(findings: &[Finding], lang: Lang) -> Vec<String> {
     }
     if !gone.is_empty() {
         out.push(match l {
-            Lang::En => format!("Entries not seen (reported only: the tests may not have reached them): {}", gone.len()),
-            Lang::Ja => format!("現れなかった項目(報告のみ: テストがそこを通らなかっただけかもしれない): {} 件", gone.len()),
+            Lang::En => format!("Unused entries (reported only: the tests did not reach them, or the tool no longer does this): {}", gone.len()),
+            Lang::Ja => format!("使われなかった項目(報告のみ: テストがそこを通らなかったか、ツールがもうその操作をしなくなった): {} 件", gone.len()),
         });
         out.push(String::new());
         out.push(l.pick("| # | Site | Kind | Via | Target | Reason |", "| # | 場所 | 種類 | 経由 | 対象 | 理由 |").into());
         out.push("|---|---|---|---|---|---|".into());
         for f in &gone {
-            let e = f.entry.as_ref().expect("an entry not seen is an entry");
+            let e = f.entry.as_ref().expect("an unused entry is an entry");
             out.push(format!(
                 "| {} | {} | {} | {} | {} | {} |",
                 f.number.unwrap_or(0),
@@ -245,8 +247,8 @@ pub fn differences(findings: &[Finding], lang: Lang) -> Vec<String> {
     }
     out.push(
         l.pick(
-            "Accept in the terminal, by number: `pawtrail accept <n>…` (`--as <pattern>` widens the target, `--reason <text>` says why); remove entries not seen with `pawtrail prune <n>…`. Then commit pawtrail.snap.",
-            "端末で番号を指定して承認します: `pawtrail accept <n>…`(`--as <パターン>` で対象を広げ、`--reason <文>` で理由を残す)。現れなかった項目は `pawtrail prune <n>…` で消します。そのあと pawtrail.snap をコミットします。",
+            "Accept in the terminal, by number: `pawtrail accept <n>…` (`--as <pattern>` widens the target, `--reason <text>` says why); remove unused entries with `pawtrail prune <n>…`. Then commit pawtrail.snap.",
+            "端末で番号を指定して承認します: `pawtrail accept <n>…`(`--as <パターン>` で対象を広げ、`--reason <文>` で理由を残す)。使われなかった項目は `pawtrail prune <n>…` で消します。そのあと pawtrail.snap をコミットします。",
         )
         .into(),
     );
@@ -289,8 +291,8 @@ pub fn markdown(
         ),
     });
     out.push(match l {
-        Lang::En => format!("- Snapshot: {} entries, {} of them seen in this run; sinks: {}", s.entries, s.entries_seen, s.sinks),
-        Lang::Ja => format!("- スナップショット: 項目 {} 件、うちこの実行で現れたもの {} 件。sink {} か所", s.entries, s.entries_seen, s.sinks),
+        Lang::En => format!("- Snapshot: {} entries, {} of them used in this run; external operation calls: {}", s.entries, s.entries_seen, s.sinks),
+        Lang::Ja => format!("- スナップショット: 項目 {} 件、うちこの実行で使われたもの {} 件。外部操作の呼び出し {} か所", s.entries, s.entries_seen, s.sinks),
     });
     if let Some(c) = &s.lines {
         out.push(format!("- {}: {}", l.pick("Line coverage (all processes)", "行カバレッジ(全プロセス)"), ratio(c.covered, c.total, l.pick("lines", "行"), l)));
@@ -346,7 +348,9 @@ pub fn markdown(
         out.push(String::new());
     }
     if !reports.is_empty() {
-        out.push(l.pick("## Reported: sinks in functions with no entry for them", "## 報告: 項目の無い関数の sink").into());
+        out.push(l.pick("## Reported: untested external operation calls", "## 報告: テストされていない外部操作の呼び出し").into());
+        out.push(String::new());
+        out.push(l.pick("Calls in the code that may make an external operation, which no test made and no entry of the snapshot covers. Add a test that makes the operation (or remove the code if nothing uses it).", "コードにある外部操作の呼び出しのうち、テストで一度も起きず、スナップショットのどの項目にも無いものです。その操作を起こすテストを足してください(使われていないコードなら消します)。").into());
         out.push(String::new());
         out.push(l.pick("| Site | Kind | API | State |", "| 場所 | 種類 | API | 状態 |").into());
         out.push("|---|---|---|---|".into());
@@ -367,13 +371,13 @@ pub fn markdown(
         out.push(String::new());
         out.push(l.pick(
             "The coverage of every process the tests ran (child processes and workers included), merged. \"Branches\" are V8's blocks (if/else, ?:, the right side of && || ??, catch, loop bodies, ...). \"Sinks\" are the places of external operations not reached / all of them.",
-            "テストを走らせたすべてのプロセス(子プロセス・Worker を含む)のカバレッジを合わせたものです。「分岐」は V8 のブロック(if/else、?:、&&・||・?? の右側、catch、ループの本体など)。「sink」は外部操作の箇所のうち、通らなかったもの / 全体です。",
+            "テストを走らせたすべてのプロセス(子プロセス・Worker を含む)のカバレッジを合わせたものです。「分岐」は V8 のブロック(if/else、?:、&&・||・?? の右側、catch、ループの本体など)。「外部操作」は外部操作の呼び出しのうち、通らなかったもの / 全体です。",
         ).into());
         out.push(String::new());
         out.push(
             l.pick(
                 "| File | Lines | Functions | Branches | Sinks | Lines not reached | Excluded lines |",
-                "| ファイル | 行 | 関数 | 分岐 | sink | 通らなかった行 | 除外した行 |",
+                "| ファイル | 行 | 関数 | 分岐 | 外部操作 | 通らなかった行 | 除外した行 |",
             )
             .into(),
         );
@@ -431,7 +435,7 @@ pub fn markdown(
         if !missed.is_empty() {
             out.push(l.pick(
                 "Functions that no process ever called, and branches never taken (if/else, ?:, the right side of && || ??, catch, ...). Only the outermost ones are listed (not what is inside them). The \"classification\" is a generic static rule that looks only at the shape of the code: **high** contains an external operation (sink) or a loophole; **check** contains a call, a change to outer state, a loop or await; **low** only returns a value, only controls flow, only throws, only uses local variables, or is empty.",
-                "どのプロセスでも一度も呼ばれなかった関数と、一度も通らなかった分岐(if/else、?:、&&・||・?? の右側、catch など)です。外側が通らなかったものだけを出します(その中は出さない)。「分類」はコードの形だけで決める汎用の静的ルールです: **高** は外部操作(sink)か抜け道を含む、**要確認** は関数呼び出し・外の状態の書き換え・ループ・await を含む、**低** は値を返すだけ・制御だけ・例外を投げるだけ・ローカル変数だけ・空。",
+                "どのプロセスでも一度も呼ばれなかった関数と、一度も通らなかった分岐(if/else、?:、&&・||・?? の右側、catch など)です。外側が通らなかったものだけを出します(その中は出さない)。「分類」はコードの形だけで決める汎用の静的ルールです: **高** は外部操作の呼び出しか抜け道を含む、**要確認** は関数呼び出し・外の状態の書き換え・ループ・await を含む、**低** は値を返すだけ・制御だけ・例外を投げるだけ・ローカル変数だけ・空。",
             ).into());
             out.push(String::new());
             out.push(l.pick("| Classification | Location | Kind | Reason | Code |", "| 分類 | 場所 | 種類 | 理由 | コード |").into());
@@ -622,8 +626,8 @@ pub fn comment_markdown(
         Lang::Ja => format!("| 観測した外部操作 | {ops} 件(ツール本体 {} 行、テストコード {test_rows} 行) |", tool.len()),
     });
     out.push(match l {
-        Lang::En => format!("| Snapshot | {} entries, {} of them seen ({} sinks) |", s.entries, s.entries_seen, s.sinks),
-        Lang::Ja => format!("| スナップショット | 項目 {} 件、うち現れたもの {} 件(sink {} か所) |", s.entries, s.entries_seen, s.sinks),
+        Lang::En => format!("| Snapshot | {} entries, {} of them used ({} external operation calls) |", s.entries, s.entries_seen, s.sinks),
+        Lang::Ja => format!("| スナップショット | 項目 {} 件、うち使われたもの {} 件(外部操作の呼び出し {} か所) |", s.entries, s.entries_seen, s.sinks),
     });
     if s.cut_stacks > 0 {
         out.push(match l {
@@ -710,8 +714,8 @@ pub fn comment_markdown(
     }
     if !unconfirmed.is_empty() {
         out.push(match l {
-            Lang::En => format!("<details><summary>Sinks in functions with no entry for them ({})</summary>", unconfirmed.len()),
-            Lang::Ja => format!("<details><summary>項目の無い関数の sink({} 件)</summary>", unconfirmed.len()),
+            Lang::En => format!("<details><summary>Untested external operation calls ({})</summary>", unconfirmed.len()),
+            Lang::Ja => format!("<details><summary>テストされていない外部操作の呼び出し({} 件)</summary>", unconfirmed.len()),
         });
         out.push(String::new());
         out.push(l.pick("| Site | Kind | State |", "| 場所 | 種類 | 状態 |").into());

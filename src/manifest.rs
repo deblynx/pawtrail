@@ -529,7 +529,7 @@ mod tests {
         let b = outcome(&[new("{tmp}/x-Zz98Yy", 4), missing("/b/exit-code")], &seen(1), &vec![]);
         assert_eq!(a, b);
         assert_eq!(a.lines, ["new src/a.mts#f fs.write {tmp}/x-*", "passed false", "records-missing", "seen src/a.mts#g fs.write {tmp}/x-*"]);
-        // an entry not seen this time is another result
+        // an entry unused this time is another result
         assert_ne!(outcome(&[], &seen(0), &vec![]).digest, outcome(&[], &seen(1), &vec![]).digest);
     }
 

@@ -269,8 +269,8 @@
         exclusions.length,
         `${T.risk.high} ${exclusions.filter((g) => g.risk?.level === 'high').length} ${t('·', '・')} ${T.risk.review} ${exclusions.filter((g) => g.risk?.level === 'review').length}`,
       ),
-      card(t('Differences', '違い'), news.length + notSeen.length, t(`new ${news.length} · not seen ${notSeen.length}`, `新しい操作 ${news.length} ・ 現れなかった項目 ${notSeen.length}`), news.length ? 'bad' : ''),
-      card(t('Snapshot', 'スナップショット'), `${S.entriesSeen} / ${S.entries}`, t('entries seen in this run', 'この実行で現れた項目')),
+      card(t('Differences', '違い'), news.length + notSeen.length, t(`new ${news.length} · unused ${notSeen.length}`, `新しい操作 ${news.length} ・ 使われなかった項目 ${notSeen.length}`), news.length ? 'bad' : ''),
+      card(t('Snapshot', 'スナップショット'), `${S.entriesSeen} / ${S.entries}`, t('entries used in this run', 'この実行で使われた項目')),
     ),
   );
 
@@ -343,7 +343,7 @@
             sort: { key: 'number', dir: 1 },
           })
         : h('div', { class: 'tablewrap' }, h('div', { class: 'empty' }, t('None: the snapshot explains every operation', 'ありません: スナップショットがすべての操作を説明しています'))),
-      h('h2', {}, t(`Entries not seen (${notSeen.length}): reported only`, `現れなかった項目(${notSeen.length} 件): 報告のみ`)),
+      h('h2', {}, t(`Unused entries (${notSeen.length}): reported only`, `使われなかった項目(${notSeen.length} 件): 報告のみ`)),
       notSeen.length
         ? table({
             columns: [
@@ -465,7 +465,8 @@
       otherFails.length
         ? table({ columns: failCols, rows: otherFails, detail: callsOf, search: (f) => JSON.stringify(f), filters: [{ label: t('Verdict', '判定'), value: (f) => T.rule[f.rule] }], sort: { key: 'rule', dir: 1 } })
         : h('div', { class: 'tablewrap' }, h('div', { class: 'empty' }, t('No failures', '失敗はありません'))),
-      h('h2', {}, t(`Sinks in functions with no entry (${reports.length}): reported only`, `項目の無い関数の sink(${reports.length} 件): 報告のみ`)),
+      h('h2', {}, t(`Untested external operation calls (${reports.length}): reported only`, `テストされていない外部操作の呼び出し(${reports.length} 件): 報告のみ`)),
+      h('p', { class: 'lead' }, t('Calls in the code that may make an external operation, which no test made and no entry of the snapshot covers. Add a test that makes the operation (or remove the code if nothing uses it).', 'コードにある外部操作の呼び出しのうち、テストで一度も起きず、スナップショットのどの項目にも無いものです。その操作を起こすテストを足してください(使われていないコードなら消します)。')),
       reports.length
         ? table({
             columns: [
@@ -605,7 +606,7 @@
         { key: 'fn', label: t('Functions', '関数'), num: true, value: (f) => (f.functions.total ? f.functions.covered / f.functions.total : 1), render: (f) => pct(f.functions.covered, f.functions.total) },
         { key: 'br', label: t('Branches', '分岐'), num: true, value: (f) => (f.branches.total ? f.branches.covered / f.branches.total : 1), render: (f) => pct(f.branches.covered, f.branches.total) },
         { key: 'excl', label: t('Excluded', '除外'), num: true, value: (f) => f.ignored.length },
-        { key: 'sinks', label: 'sink', num: true, value: (f) => f.sinks.length },
+        { key: 'sinks', label: t('sinks', '外部操作'), num: true, value: (f) => f.sinks.length },
       ],
       rows: D.files,
       search: (f) => f.file,

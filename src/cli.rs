@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 const USAGE: &str = "usage: pawtrail <command> [dir] [options]
 
-  lint             list the sinks of the sources: the code that may make an external operation (no sandbox)
+  lint             list the external operation calls in the sources (no sandbox)
   run              run the tests in the sandbox while recording, then verify
                      --manifest <file>  then compare the result with that manifest's (a run of the same inputs)
   verify           compare the records of the last run with the snapshot (pawtrail.snap); write the reports
@@ -20,7 +20,7 @@ const USAGE: &str = "usage: pawtrail <command> [dir] [options]
                      --all             every new operation (a tool's first snapshot)
                      --as <pattern>    the entry's target pattern, instead of the one made from the targets seen
                      --reason <text>   why the tool does it (kept in the entry)
-  prune <n>...     remove the numbered entries not seen from the snapshot, then verify again (--all: every one)
+  prune <n>...     remove the numbered unused entries from the snapshot, then verify again (--all: every one)
   snapshot import  carry the reasons of `// pawtrail:` annotations to the snapshot's entries (once, when moving
                    from annotations to a snapshot; see docs/snapshots.md)
 
@@ -30,7 +30,7 @@ dir is the directory with pawtrail.json (default: the current directory).
 --lang is the language of the reports and of this output: en (the default) or ja.
   PAWTRAIL_LANG sets it too; --lang wins.
 With --manifest, the exit code says whether the result is reproduced (0) or not (1), whatever the verdict.
-lint --json prints the sinks as JSON.";
+lint --json prints the external operation calls as JSON.";
 
 /// The language: --lang, else PAWTRAIL_LANG, else English
 fn choose_lang(arg: Option<&str>) -> Result<Lang> {
@@ -48,7 +48,7 @@ fn print_lint(r: &lint::LintResult, root: &str, lang: Lang) {
     for i in &r.issues {
         println!("{}:{}: {}", util::relative(root, &i.file), i.line, i.message);
     }
-    println!("lint: {} file(s), {} sink(s), {} problem(s)", r.files.len(), r.sinks.len(), r.issues.len());
+    println!("lint: {} file(s), {} external operation call(s), {} problem(s)", r.files.len(), r.sinks.len(), r.issues.len());
     if !r.annotations.is_empty() {
         println!(
             "{}",
@@ -106,10 +106,10 @@ fn numbered<'a>(findings: &'a [Value], numbers: &[usize], all: bool, rule: &str,
         .iter()
         .map(|&n| {
             of_rule.iter().copied().find(|f| f["number"].as_u64() == Some(n as u64)).ok_or_else(|| match (rule, lang) {
-                ("new", Lang::En) => anyhow!("{n} is not a new operation of the last verify (`pawtrail review` lists them; prune removes entries not seen)"),
-                ("new", Lang::Ja) => anyhow!("{n} は最後の verify の新しい操作ではありません(`pawtrail review` で一覧。現れなかった項目は prune で消します)"),
-                (_, Lang::En) => anyhow!("{n} is not an entry not seen of the last verify (`pawtrail review` lists them; accept adds new operations)"),
-                (_, Lang::Ja) => anyhow!("{n} は最後の verify の現れなかった項目ではありません(`pawtrail review` で一覧。新しい操作は accept で足します)"),
+                ("new", Lang::En) => anyhow!("{n} is not a new operation of the last verify (`pawtrail review` lists them; prune removes unused entries)"),
+                ("new", Lang::Ja) => anyhow!("{n} は最後の verify の新しい操作ではありません(`pawtrail review` で一覧。使われなかった項目は prune で消します)"),
+                (_, Lang::En) => anyhow!("{n} is not an unused entry of the last verify (`pawtrail review` lists them; accept adds new operations)"),
+                (_, Lang::Ja) => anyhow!("{n} は最後の verify の使われなかった項目ではありません(`pawtrail review` で一覧。新しい操作は accept で足します)"),
             })
         })
         .collect()
@@ -128,8 +128,8 @@ fn review(findings: &[Value], lang: Lang) {
         (
             "not-seen",
             l.pick(
-                "Entries not seen (reported only: the tests may not have reached them)",
-                "現れなかった項目(報告のみ: テストがそこを通らなかっただけかもしれない)",
+                "Unused entries (reported only: the tests did not reach them, or the tool no longer does this)",
+                "使われなかった項目(報告のみ: テストがそこを通らなかったか、ツールがもうその操作をしなくなった)",
             ),
         ),
     ] {
@@ -184,8 +184,8 @@ fn review(findings: &[Value], lang: Lang) {
     println!(
         "{}",
         l.pick(
-            "Accept: pawtrail accept <n>... [--as <pattern>] [--reason <text>]; remove entries not seen: pawtrail prune <n>...",
-            "承認: pawtrail accept <n>... [--as <パターン>] [--reason <文>]。現れなかった項目を消す: pawtrail prune <n>...",
+            "Accept: pawtrail accept <n>... [--as <pattern>] [--reason <text>]; remove unused entries: pawtrail prune <n>...",
+            "承認: pawtrail accept <n>... [--as <パターン>] [--reason <文>]。使われなかった項目を消す: pawtrail prune <n>...",
         )
     );
 }

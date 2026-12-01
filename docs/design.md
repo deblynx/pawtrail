@@ -35,7 +35,7 @@ The first snapshot is every operation the tests made (`pawtrail accept --all`); 
 
 ### Static analysis
 
-The lint lists the sinks: the writing functions of `node:fs`, `node:child_process`, `node:net`, `node:tls`, `node:http(s)`, `node:dgram`, `node:worker_threads`, `fetch`, `undici`, and the loopholes (`dynamic`: `eval`, `new Function`, `require(variable)`, `import(variable)`, `process.binding`, ...); for Rust, the standard library's operations, HTTP crates and raw system calls. A sink in a function with no entry is reported: code that may make an operation the tests never made.
+The lint lists the sinks: the writing functions of `node:fs`, `node:child_process`, `node:net`, `node:tls`, `node:http(s)`, `node:dgram`, `node:worker_threads`, `fetch`, `undici`, and the loopholes (`dynamic`: `eval`, `new Function`, `require(variable)`, `import(variable)`, `process.binding`, ...); for Rust, the standard library's operations, HTTP crates and raw system calls. A sink no test made and no entry covers is reported as an untested external operation call: code that may make an operation the tests never made.
 
 ### Dependencies
 
@@ -66,9 +66,9 @@ The verification checks the two records of ② against the snapshot of ①.
 | Failure | Test code outside `allow.tests` |
 | Failure | The sandbox denied an attempt (a connection to the outside, for example) |
 | Reported only | An entry no operation matched |
-| Reported only | A sink in a function with no entry |
+| Reported only | An untested external operation call (no test made it, and no entry covers it) |
 
-The report gives "function, line, package, test name" for every operation, and numbers the new operations and the entries not seen, which `pawtrail accept` and `pawtrail prune` take. Besides the failures, it lists **every capture, the allowed ones included**, next to the reason it was allowed (the snapshot, a setting). For how to review it, see "Reviewing the results" in the [README](../README.md#reviewing-the-results).
+The report gives "function, line, package, test name" for every operation, and numbers the new operations and the unused entries, which `pawtrail accept` and `pawtrail prune` take. Besides the failures, it lists **every capture, the allowed ones included**, next to the reason it was allowed (the snapshot, a setting). For how to review it, see "Reviewing the results" in the [README](../README.md#reviewing-the-results).
 
 ## In practice
 

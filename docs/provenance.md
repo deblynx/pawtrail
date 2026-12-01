@@ -1,4 +1,4 @@
-# The provenance of a result, and checking it
+# Checking a result again
 
 English | [日本語](ja/provenance.md)
 
@@ -19,7 +19,7 @@ running the tests again gives the same result.
 | `trust` | How far to trust the run (below) |
 
 The result's digest is made from the verdicts by function, kind, `via` and entry target (the generalized pattern, not
-the targets seen), the entries seen, and whether the run passed: not from the counts, the temporary names or the times. Two
+the targets seen), the entries used, and whether the run passed: not from the counts, the temporary names or the times. Two
 runs of the same code give the same digest when they do the same.
 
 ## How far to trust the run
@@ -32,8 +32,8 @@ At the top of `report.md`, in the pull request comment and in the "Trust" tab of
 | Coverage | Lines, functions and branches, how many JavaScript and TypeScript sources were measured; Rust sources are not measured |
 | Where the operations came from | How many of the tool's operations were tied to a function, and how many only to `<runtime>` or `<command>`, and the stacks strace could not follow: the snapshot says less about the ones not at a function |
 | Processes | How many, and how many had the JS hook (strace alone sees the others) |
-| Snapshot | The entries seen, and the sinks in functions with no entry (code that may do what the tests never did) |
-| Machine, programs, provenance | What ran, and the digests |
+| Snapshot | The entries used, and the untested external operation calls (code that may do what the tests never did) |
+| Machine, programs, digests | What ran, and the digests |
 
 ## Checking a result from CI
 
