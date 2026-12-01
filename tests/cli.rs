@@ -249,11 +249,61 @@ fn verify_writes_the_manifest_of_the_run() {
         md.contains("## How far to trust this run") && md.contains("| Recording self-check | not run (records made by hand, or by an earlier version) |"),
         "{md}"
     );
+    // checked against itself: reproduced, exit code 0 whatever the verdict
+    let saved = out.path("expected.json");
+    std::fs::copy(out.path("manifest.json"), &saved).unwrap();
+    let (code, text) = pawtrail(&["verify", &root, "--out", &out.0, "--manifest", &saved]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("records   same") && text.contains("inputs    same") && text.contains("The result is reproduced."), "{text}");
+    // a result that is not what the records give: the lines that differ
+    let mut tampered: Value = serde_json::from_str(&std::fs::read_to_string(&saved).unwrap()).unwrap();
+    tampered["result"]["digest"] = "0".repeat(64).into();
+    tampered["result"]["lines"] = serde_json::json!(["passed false"]);
+    std::fs::write(out.path("tampered.json"), tampered.to_string()).unwrap();
+    let (code, text) = pawtrail(&["verify", &root, "--out", &out.0, "--manifest", &out.path("tampered.json")]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("result    DIFFERS") && text.contains("- passed false") && text.contains("+ passed true"), "{text}");
+    assert!(text.contains("The result is not reproduced from these records and inputs."), "{text}");
+    // not a manifest, another format
+    std::fs::write(out.path("other.json"), r#"{"format": 2}"#).unwrap();
+    let (code, text) = pawtrail(&["verify", &root, "--out", &out.0, "--manifest", &out.path("other.json")]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("not a manifest of pawtrail"), "{text}");
+    let (code, text) = pawtrail(&["verify", &root, "--manifest"]);
+    assert!(code == Some(2) && text.contains("--manifest needs a file"), "{text}");
     // another record, another digest of the records (the result is the same)
     std::fs::write(out.path("hook/x.jsonl"), "").unwrap();
     let other = verify();
     assert_ne!(other.records.digest, m.records.digest);
     assert_eq!(other.result.digest, m.result.digest);
+    // a record that is not the manifest's: the file that differs
+    let (code, text) = pawtrail(&["verify", &root, "--out", &out.0, "--manifest", &saved]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("records   DIFFERS") && text.contains("hook/x.jsonl  (none) → e3b0c442…"), "{text}");
+}
+
+/// Inputs that are not the manifest's (a source changed since): the result is not reproduced, and the file is named
+#[test]
+fn a_manifest_of_other_inputs_is_not_reproduced() {
+    let project = TempDir::new("pawtrail-proj-");
+    for d in ["src", "test"] {
+        std::fs::create_dir(project.path(d)).unwrap();
+    }
+    let fixture = format!("{}/tests/fixtures/good", common::root());
+    for f in ["pawtrail.json", "pawtrail.snap", "src/app.mts", "test/check.mts"] {
+        std::fs::copy(format!("{fixture}/{f}"), project.path(f)).unwrap();
+    }
+    let out = TempDir::new("pawtrail-out-");
+    std::fs::write(out.path("exit-code"), "0").unwrap();
+    std::fs::write(out.path("strace.log"), "1  execve(\"/usr/bin/node\", [\"node\", \"t.mts\"], 0x0 /* 3 vars */) = 0\n").unwrap();
+    assert_eq!(pawtrail(&["verify", &project.0, "--out", &out.0]).0, Some(0));
+    let saved = out.path("expected.json");
+    std::fs::copy(out.path("manifest.json"), &saved).unwrap();
+    std::fs::write(project.path("src/app.mts"), "export {};\n").unwrap();
+    let (code, text) = pawtrail(&["verify", &project.0, "--out", &out.0, "--manifest", &saved, "--lang", "ja"]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("入力      違う") && text.contains("src/app.mts  cda5fbd5…"), "{text}");
+    assert!(text.contains("この記録と入力からは、結果は再現しませんでした。"), "{text}");
 }
 
 /// The language of the reports and of the output: English by default, Japanese with --lang ja or PAWTRAIL_LANG=ja

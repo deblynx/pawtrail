@@ -135,6 +135,7 @@ cargo build --release   # target/release/pawtrail (one binary; the recording hoo
 | `lint [dir] [--json]` | Lists the sinks (places in the source that may make an external operation). No sandbox |
 | `run [dir] [--out <dir>]` | `lint`, then runs the tests in the sandbox, records them, and checks the records against the snapshot |
 | `verify [dir] [--out <dir>]` | Checks the records of the last `run` again (after a change to the snapshot or the settings) |
+| `run`, `verify` with `--manifest <file>` | Then compares with that `manifest.json`: `verify` checks, without running anything, that the records and the inputs are the manifest's and that they give the same result; `run` runs the tests again and checks that the same inputs give the same result. The exit code says whether the result is reproduced (0) or not (1); see [docs/provenance.md](docs/provenance.md) |
 | `review [dir]` | Lists the differences the last `verify` found: numbered, grouped by function (with its signature), with the targets, the tests and the line |
 | `accept <n>… [dir] [--as <pattern>] [--reason <text>]` | Adds the numbered new operations to `pawtrail.snap`, then verifies again. `--as` gives the entry a wider target pattern (it must match every target seen), `--reason` says why. `--all` accepts every new operation (a tool's first snapshot) |
 | `prune <n>… [dir]` | Removes the numbered entries not seen from `pawtrail.snap`, then verifies again. `--all` removes every one |

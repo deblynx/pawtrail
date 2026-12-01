@@ -876,9 +876,14 @@ fn sandbox_ok() -> bool {
 
 /// Runs the audit of a fixture; returns the exit code, report.json and the output
 fn audit(name: &str) -> (i32, Value, String) {
+    audit_with(name, &[])
+}
+
+fn audit_with(name: &str, args: &[&str]) -> (i32, Value, String) {
     let out = TempDir::new("pawtrail-test-");
     let r = Command::new(env!("CARGO_BIN_EXE_pawtrail"))
         .args(["run", &format!("{}/tests/fixtures/{name}", common::root()), "--out", &out.0])
+        .args(args)
         .env("NODE_OPTIONS", "")
         .output()
         .unwrap();
@@ -915,6 +920,20 @@ fn run_a_clean_project_passes_with_the_line_coverage_of_every_process() {
     let steps = m["trust"]["selfCheck"].as_array().unwrap();
     assert!(steps.len() >= 10 && steps.iter().all(|s| s[1] == true), "{steps:?}");
     assert_eq!((m["trust"]["atFunction"].as_u64(), m["trust"]["atCommand"].as_u64()), (Some(1), Some(1)), "save, and node --test starting the test file");
+    // Run again against that manifest: the same result, by what does not vary (the temporary names differ)
+    let saved = TempDir::new("pawtrail-manifest-");
+    std::fs::write(saved.path("manifest.json"), m.to_string()).unwrap();
+    let (code, _, out) = audit_with("good", &["--manifest", &saved.path("manifest.json")]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("records   (a new run: not compared)") && out.contains("The result is reproduced."), "{out}");
+    // and against the manifest of a result that differs
+    let mut other = m.clone();
+    other["result"]["digest"] = "0".repeat(64).into();
+    other["result"]["lines"] = json!(["new src/app.mts#save fs.write {home}/x", "passed false"]);
+    std::fs::write(saved.path("other.json"), other.to_string()).unwrap();
+    let (code, _, out) = audit_with("good", &["--manifest", &saved.path("other.json")]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("- new src/app.mts#save fs.write {home}/x") && out.contains("+ passed true"), "{out}");
 }
 
 #[test]

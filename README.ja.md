@@ -133,6 +133,7 @@ cargo build --release   # target/release/pawtrail(単一のバイナリ。記録
 | `lint [dir] [--json]` | ソースの外部操作をしうる箇所(sink)を並べる。サンドボックスは使わない |
 | `run [dir] [--out <dir>]` | lint のあと、テストをサンドボックスで走らせて記録し、スナップショットと照合する |
 | `verify [dir] [--out <dir>]` | 前回の `run` の記録を照合し直す(スナップショットや設定を直したとき) |
+| `run`・`verify` に `--manifest <file>` | 続けて、その `manifest.json` と比べる。`verify` は何も走らせずに、記録と入力が manifest のものか、同じ結果になるかを確かめる。`run` はテストを走らせ直し、同じ入力から同じ結果になるかを確かめる。終了コードは、結果が再現したか(0)、しなかったか(1)を表す。[docs/ja/provenance.md](docs/ja/provenance.md) を参照 |
 | `review [dir]` | 最後の `verify` の違いを並べる: 番号付きで、関数(シグネチャ付き)ごとにまとめ、宛先・テスト・行を添える |
 | `accept <n>… [dir] [--as <パターン>] [--reason <文>]` | 番号の新しい操作を `pawtrail.snap` に足し、もう一度照合する。`--as` で項目の対象を広いパターンにし(観測したすべての宛先に合う必要がある)、`--reason` で理由を残す。`--all` は新しい操作をすべて承認する(ツールの最初のスナップショット) |
 | `prune <n>… [dir]` | 番号の、現れなかった項目を `pawtrail.snap` から消し、もう一度照合する。`--all` はすべて消す |

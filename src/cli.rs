@@ -12,7 +12,9 @@ const USAGE: &str = "usage: pawtrail <command> [dir] [options]
 
   lint             list the sinks of the sources: the code that may make an external operation (no sandbox)
   run              run the tests in the sandbox while recording, then verify
+                     --manifest <file>  then compare the result with that manifest's (a run of the same inputs)
   verify           compare the records of the last run with the snapshot (pawtrail.snap); write the reports
+                     --manifest <file>  then check the records, the inputs and the result against that manifest
   review           list the differences the last verify found, numbered
   accept <n>...    add the numbered new operations to the snapshot, then verify again
                      --all             every new operation (a tool's first snapshot)
@@ -27,6 +29,7 @@ dir is the directory with pawtrail.json (default: the current directory).
 --report writes the report files there instead of --out.
 --lang is the language of the reports and of this output: en (the default) or ja.
   PAWTRAIL_LANG sets it too; --lang wins.
+With --manifest, the exit code says whether the result is reproduced (0) or not (1), whatever the verdict.
 lint --json prints the sinks as JSON.";
 
 /// The language: --lang, else PAWTRAIL_LANG, else English
@@ -242,6 +245,7 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
     let mut all = false;
     let mut as_pattern: Option<String> = None;
     let mut reason: Option<String> = None;
+    let mut manifest_arg: Option<String> = None;
     let takes_numbers = cmd == "accept" || cmd == "prune";
     // (an iterator, not an index: a loop over the arguments cannot fail to advance)
     while let Some(a) = rest.next() {
@@ -262,6 +266,11 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
             lang_arg = Some(v);
         } else if a == "--json" {
             json = true;
+        } else if (cmd == "run" || cmd == "verify") && a == "--manifest" {
+            let Some(v) = rest.next().filter(|v| !v.is_empty()).cloned() else {
+                bail!("--manifest needs a file\n\n{USAGE}");
+            };
+            manifest_arg = Some(v);
         } else if takes_numbers && a == "--all" {
             all = true;
         } else if cmd == "accept" && (a == "--as" || a == "--reason") {
@@ -288,6 +297,11 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
         bail!("--all or numbers, not both\n\n{USAGE}");
     }
     let lang = choose_lang(lang_arg.as_deref())?;
+    // (read first: it may be in the output directory, which run clears)
+    let expected: Option<(String, Manifest)> = match &manifest_arg {
+        Some(f) => Some((f.clone(), manifest::read(f)?)),
+        None => None,
+    };
     let config = config::load_config(&dir)?;
     let out_dir = verify::canon(&util::resolve(&[out.as_deref().unwrap_or(&util::join(&[&config.root, ".pawtrail"]))]));
     let mut p = run::run_paths(&out_dir);
@@ -547,6 +561,14 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
                 }
             }
         }
+    }
+    if let Some((file, e)) = &expected {
+        let (lines, reproduced) = manifest::compare(e, &m, cmd == "run", lang);
+        println!("\n{} {file}:", lang.pick("Compared with", "比べた manifest:"));
+        for line in lines {
+            println!("{line}");
+        }
+        return Ok(if reproduced { 0 } else { 1 });
     }
     Ok(if !l.issues.is_empty() || v.findings.iter().any(|f| f.fail) { 1 } else { 0 })
 }

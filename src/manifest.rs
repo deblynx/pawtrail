@@ -340,6 +340,114 @@ pub fn trust(
     }
 }
 
+/// How the files of two manifests differ: the name, the hash in the expected manifest and the one now (None: missing)
+type FileDiff = (String, Option<String>, Option<String>);
+
+fn diff_files(expected: &BTreeMap<String, String>, now: &BTreeMap<String, String>) -> Vec<FileDiff> {
+    let names: std::collections::BTreeSet<&String> = expected.keys().chain(now.keys()).collect();
+    names.into_iter().filter(|n| expected.get(*n) != now.get(*n)).map(|n| ((*n).clone(), expected.get(n).cloned(), now.get(n).cloned())).collect()
+}
+
+/// A manifest read from a file (`--manifest`)
+pub fn read(path: &str) -> anyhow::Result<Manifest> {
+    let text = std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
+    let m: Manifest = serde_json::from_str(&text).map_err(|e| anyhow::anyhow!("{path}: not a manifest of pawtrail: {e}"))?;
+    if m.format != FORMAT {
+        anyhow::bail!("{path}: manifest format {} (this pawtrail reads format {FORMAT})", m.format);
+    }
+    Ok(m)
+}
+
+/// The comparison of a manifest made now with an expected one (`verify --manifest`: the same records, judged again;
+/// `run --manifest`: a new run of the same inputs). The records (verify only), the inputs and the result must be the same;
+/// the pawtrail, the machine and the programs are shown when they differ. Returns the lines to print, and whether the
+/// result is reproduced
+pub fn compare(expected: &Manifest, now: &Manifest, rerun: bool, lang: crate::lang::Lang) -> (Vec<String>, bool) {
+    use crate::lang::Lang;
+    let l = lang;
+    let same = l.pick("same", "同じ");
+    let differs = l.pick("DIFFERS", "違う");
+    let mut out = vec![];
+    let mut ok = true;
+    // (padded by the width on a terminal: a Japanese character takes two columns)
+    let pad = |s: &str, n: usize| {
+        let w: usize = s.chars().map(|c| if (c as u32) >= 0x1100 { 2 } else { 1 }).sum();
+        format!("{s}{}", " ".repeat(n.saturating_sub(w)))
+    };
+    let files = |name: &str, e: &Files, n: &Files, must: bool, out: &mut Vec<String>, ok: &mut bool| {
+        let diff = diff_files(&e.files, &n.files);
+        if diff.is_empty() {
+            out.push(format!("  {} {} {} ({} {})", pad(name, 9), pad(same, 9), short(&n.digest), n.files.len(), l.pick("files", "ファイル")));
+            return;
+        }
+        *ok &= !must;
+        out.push(format!("  {} {differs}", pad(name, 9)));
+        let h = |x: &Option<String>| x.as_deref().map(short).unwrap_or_else(|| l.pick("(none)", "(無い)").into());
+        for (f, a, b) in diff.iter().take(20) {
+            out.push(format!("            {f}  {} → {}", h(a), h(b)));
+        }
+        if diff.len() > 20 {
+            out.push(format!("            {}", l.pick(&format!("and {} more", diff.len() - 20), &format!("ほか {} 件", diff.len() - 20))));
+        }
+    };
+    if rerun {
+        out.push(format!("  {} {}", pad(l.pick("records", "記録"), 9), l.pick("(a new run: not compared)", "(新しい実行なので比べない)")));
+    } else {
+        files(l.pick("records", "記録"), &expected.records, &now.records, true, &mut out, &mut ok);
+    }
+    files(l.pick("inputs", "入力"), &expected.inputs.files, &now.inputs.files, true, &mut out, &mut ok);
+    if expected.inputs.command != now.inputs.command {
+        ok = false;
+        out.push(format!("  {} {differs}  {:?} → {:?}", pad(l.pick("command", "コマンド"), 9), expected.inputs.command, now.inputs.command));
+    }
+    // (who judged: a reason the result may differ, not a failure by itself)
+    let (pe, pn) = (expected.pawtrail.describe(), now.pawtrail.describe());
+    out.push(format!("  {} {}", pad("pawtrail", 9), if pe == pn { format!("{} {pn}", pad(same, 9)) } else { format!("{differs}  {pe} → {pn}") }));
+    if rerun {
+        let (re, rn) = (expected.run.clone().unwrap_or_default(), now.run.clone().unwrap_or_default());
+        let env: Vec<String> = re
+            .environment
+            .iter()
+            .filter(|(k, v)| rn.environment.get(*k) != Some(*v))
+            .map(|(k, v)| format!("{k} {v} → {}", rn.environment.get(k).map(String::as_str).unwrap_or("?")))
+            .collect();
+        out.push(format!("  {} {}", pad(l.pick("machine", "マシン"), 9), if env.is_empty() { same.to_string() } else { env.join(", ") }));
+        let progs = |r: &RunFacts| r.programs.iter().map(|p| (p.path.clone(), p.sha256.clone().unwrap_or_default())).collect::<BTreeMap<_, _>>();
+        let diff = diff_files(&progs(&re), &progs(&rn));
+        out.push(format!(
+            "  {} {}",
+            pad(l.pick("programs", "プログラム"), 9),
+            if diff.is_empty() {
+                same.to_string()
+            } else {
+                let h = |x: &Option<String>| x.as_deref().map(short).unwrap_or_else(|| "-".into());
+                diff.iter().map(|(p, a, b)| format!("{p} {} → {}", h(a), h(b))).collect::<Vec<_>>().join(", ")
+            }
+        ));
+    }
+    if expected.result.digest == now.result.digest {
+        out.push(format!("  {} {} {}", pad(l.pick("result", "結果"), 9), pad(same, 9), short(&now.result.digest)));
+    } else {
+        ok = false;
+        out.push(format!("  {} {differs}", pad(l.pick("result", "結果"), 9)));
+        for line in expected.result.lines.iter().filter(|x| !now.result.lines.contains(x)) {
+            out.push(format!("            - {line}"));
+        }
+        for line in now.result.lines.iter().filter(|x| !expected.result.lines.contains(x)) {
+            out.push(format!("            + {line}"));
+        }
+    }
+    out.push(match (ok, rerun, l) {
+        (true, _, Lang::En) => "The result is reproduced.".into(),
+        (true, _, Lang::Ja) => "結果は再現しました。".into(),
+        (false, false, Lang::En) => "The result is not reproduced from these records and inputs.".into(),
+        (false, false, Lang::Ja) => "この記録と入力からは、結果は再現しませんでした。".into(),
+        (false, true, Lang::En) => "The result is not reproduced by running the tests again.".into(),
+        (false, true, Lang::Ja) => "テストを走らせ直しても、結果は再現しませんでした。".into(),
+    });
+    (out, ok)
+}
+
 /// The first characters of a hash, for people
 pub fn short(h: &str) -> String {
     format!("{}…", h.chars().take(8).collect::<String>())
