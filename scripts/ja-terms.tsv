@@ -1,0 +1,35 @@
+# The Japanese for pawtrail's terms: English<TAB>Japanese. scripts/translate-ja.py gives these to the translator; the
+# Japanese reports and terminal output (src/lang.rs, assets/report/report.js) use the same words.
+entry	項目
+site	発生箇所
+via	経由(コードや設定では `via`)
+snapshot	スナップショット
+the snapshot file `pawtrail.snap`	スナップショットファイル `pawtrail.snap`
+annotation (the comments the snapshot replaced)	注釈
+a new operation	新しい操作
+an entry not seen	現れなかった項目
+recording self-check	記録の自己点検
+provenance	来歴
+manifest	manifest
+sink	sink
+verdict	判定
+kind	種類
+target (of an entry)	対象
+target (an observed destination)	宛先
+the records	記録
+the inputs	入力
+digest	ダイジェスト
+the code under audit	監査対象のコード
+the tool under audit	監査対象のツール
+artifact (of a CI run)	成果物
+generalized pattern	一般化したパターン
+"Trust" tab	「信頼性」タブ
+pull request	PR
+self-audit	自己監査
+the JS hook	JS フック
+sandbox	サンドボックス
+exclusion	除外
+coverage	カバレッジ
+mutant	ミュータント
+a surviving mutant	生き残ったミュータント
+caught, missed, unviable, timeout (cargo-mutants' outcomes)	caught・missed・unviable・timeout(英語のまま)

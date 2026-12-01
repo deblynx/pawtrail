@@ -52,7 +52,8 @@ A crash is a test to add: put the minimized input in a unit or property test, fi
 
 ## Making a change
 
-- Code, comments, messages and tests are in English. The documentation is in English with a Japanese version (`README.ja.md`, `docs/ja/`): change both in the same pull request.
+- Code, comments, messages and tests are in English. The documentation is in English with a Japanese version (`README.ja.md`, `docs/ja/`): change both in the same pull request. Write the English, then translate the documents it changed with `scripts/translate-ja.py <files>` (Gemini, from the English alone, with the terms of `scripts/ja-terms.tsv`), and adjust the Japanese once at the end of the pull request: anchors into other documents, the tool's Japanese output in examples, terms the table lacks (add them to it).
+
 - The reports and the terminal output come in English (the default) and Japanese (`--lang ja`). A new text needs both: `Lang::pick` in Rust (`src/lang.rs`), `t(en, ja)` in the report page (`assets/report/report.js`). `report.json` holds identifiers and English only.
 - A change to behavior needs a test.
 - A new external operation in pawtrail's own code is a new entry of its `pawtrail.snap`: the self-audit in CI (`pawtrail run .`) fails until it is accepted. Run the self-audit (README, "pawtrail audits itself"), read the new operations (`pawtrail review`), accept them with a reason (`pawtrail accept <n> --reason <text>`), and commit `pawtrail.snap` with the change.
