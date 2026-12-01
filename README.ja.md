@@ -47,11 +47,12 @@ $ pawtrail run tests/fixtures/bad --lang ja
 
 出力は `--out`(既定は `<dir>/.pawtrail/`)の `report.html`・`report.md`・`report.json`(`snapshot`・`summary`・`findings`・`entries`・`captures`・`coverage`・`manifest`。失敗と操作の行には、呼び出しの一覧 `calls` も入る)で、`run`・`verify`・`accept`・`prune` のたびに自動で作り直します。PR のコメント用の短い要約 `comment.md` も作ります。
 
-`manifest.json` は、結果が何から作られたかを SHA-256 で述べます: 実行した pawtrail と検証した pawtrail(版・コミット・バイナリ・埋め込んだフック)、マシン(システム・カーネル・strace・bwrap・Node)、入力(`pawtrail.json`・`pawtrail.snap`・ソース・テストのコード)、テストが起動したプログラム(テストの直後にハッシュを取る。`run` が記録と一緒に書く `run.json` から)、記録、結果。結果のダイジェストは、実行のたびに変わらないもの(関数・種類・`via`・項目の対象ごとの判定、現れた項目、合否)から作るので、同じコードを 2 回走らせて同じことをすれば同じ値になります。あわせて、この実行をどこまで信じてよいかを出します: 記録の自己点検、カバレッジ、ツールの操作のうち関数まで決められたもの(`<runtime>`・`<command>` でないもの)の数、JS フックのあるプロセスと無いプロセス、現れた項目。どちらも `report.md` の先頭、コメント、「信頼性」のタブにあります。
+`manifest.json` は、結果が何から作られたかを SHA-256 で述べます: 実行した pawtrail と検証した pawtrail(版・コミット・バイナリ・埋め込んだフック)、マシン(システム・カーネル・strace・bwrap・Node)、入力(`pawtrail.json`・`pawtrail.snap`・ソース・テストのコード)、テストが起動したプログラム(テストの直後にハッシュを取る。`run` が記録と一緒に書く `run.json` から)、記録、結果。結果のダイジェストは、実行のたびに変わらないもの(関数・種類・`via`・項目の対象ごとの判定、現れた項目、合否)から作るので、同じコードを 2 回走らせて同じことをすれば同じ値になります。これで CI の結果や、走らせ直した結果を確かめる方法は [docs/ja/provenance.md](docs/ja/provenance.md) を参照してください。あわせて、この実行をどこまで信じてよいかを出します: 記録の自己点検、カバレッジ、ツールの操作のうち関数まで決められたもの(`<runtime>`・`<command>` でないもの)の数、JS フックのあるプロセスと無いプロセス、現れた項目。どちらも `report.md` の先頭、コメント、「信頼性」のタブにあります。
 
-CI(`.github/workflows/pawtrail.yml`)では、pawtrail 自身を監査し([pawtrail 自身の監査](#pawtrail-自身の監査))、そのレポートについて次の3つを行います。
+CI(`.github/workflows/pawtrail.yml`)では、pawtrail 自身を監査し([pawtrail 自身の監査](#pawtrail-自身の監査))、そのレポートについて次の4つを行います。
 - `report.md` をジョブの Summary に出す。
-- レポート一式を成果物(artifact `pawtrail-report`)として保存する。
+- レポート一式と `manifest.json`、記録を成果物(artifact `pawtrail-report`)として保存する。
+- `manifest.json` に、別のジョブで GitHub の artifact attestation の署名を付ける([docs/ja/provenance.md](docs/ja/provenance.md))。
 - 同じリポジトリからの PR には、`comment.md` と HTML レポートへのリンクをコメントする。コメントは1つだけで、実行のたびに書き換える。
 
 コメントは、テストを走らせるジョブとは別のジョブが書きます。PR のコードが動くジョブには、書き込みできるトークンを渡しません。フォークからの PR にはコメントしません。

@@ -49,6 +49,7 @@ flowchart LR
 - `lint` reads the sources and stops there.
 - `run` deletes the output directory, starts the tests in the sandbox under strace, writes the records, and goes on to `verify`.
 - `verify` reads the records of an earlier `run` again; nothing it does needs the sandbox. Changing `pawtrail.snap` or `pawtrail.json` and running `verify` shows the effect without running the tests again.
+- `run --manifest` and `verify --manifest` then compare the new `manifest.json` with a given one (`manifest::compare`); `verify --manifest` with records made elsewhere (another root in `run.json`) or none checks the inputs only, without judging (docs/provenance.md).
 - `accept` and `prune` change `pawtrail.snap` by the numbers in the last `report.json` (refused once the snapshot has changed since: `report.json` keeps its fingerprint), then go on to `verify`. `review` prints the differences of the last `report.json`. `snapshot import` carries the reasons of `// pawtrail:` annotations to the entries (once, when moving from annotations).
 
 ## Modules

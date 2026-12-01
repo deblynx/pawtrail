@@ -414,6 +414,29 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
         return Ok(if l.issues.is_empty() { 0 } else { 1 });
     }
 
+    // verify --manifest, with records made elsewhere (or none): they name the files of another machine and cannot be
+    // judged again here; the inputs here are checked against the manifest's, and the records' hashes if they are here
+    if let (Some((file, e)), "verify") = (&expected, cmd.as_str()) {
+        let facts: Option<RunFacts> = std::fs::read_to_string(util::join(&[&p.out, manifest::RUN_FILE])).ok().and_then(|t| serde_json::from_str(&t).ok());
+        let made_here = facts.as_ref().and_then(|f| f.root.as_deref()).is_none_or(|r| r == config.root);
+        if !util::exists(&p.strace) || !made_here {
+            let now = Manifest {
+                format: manifest::FORMAT,
+                pawtrail: manifest::Pawtrail::this(),
+                run: facts,
+                inputs: manifest::inputs(&config.root, &config.command, &l, &config.tests),
+                records: manifest::records(&p.out),
+                result: e.result.clone(),
+                trust: Default::default(),
+            };
+            let (lines, same) = manifest::compare(e, &now, manifest::Mode::Inputs, lang);
+            println!("\n{} {file}:", lang.pick("Compared with", "比べた manifest:"));
+            for line in lines {
+                println!("{line}");
+            }
+            return Ok(if same { 0 } else { 1 });
+        }
+    }
     let exit_file = util::join(&[&p.out, "exit-code"]);
     // A tool with JavaScript sources: the probe also checks Node with the JS hook
     let with_node = l.files.iter().any(|f| !f.ends_with(".rs"));
@@ -433,6 +456,7 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
     let run_file = util::join(&[&p.out, manifest::RUN_FILE]);
     if cmd == "run" {
         let facts = RunFacts {
+            root: Some(config.root.clone()),
             pawtrail: manifest::Pawtrail::this(),
             environment: run::environment(with_node),
             programs: strace.as_ref().map(|s| manifest::programs(s, &vars.list)).unwrap_or_default(),
@@ -563,7 +587,8 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
         }
     }
     if let Some((file, e)) = &expected {
-        let (lines, reproduced) = manifest::compare(e, &m, cmd == "run", lang);
+        let mode = if cmd == "run" { manifest::Mode::Rerun } else { manifest::Mode::Again };
+        let (lines, reproduced) = manifest::compare(e, &m, mode, lang);
         println!("\n{} {file}:", lang.pick("Compared with", "比べた manifest:"));
         for line in lines {
             println!("{line}");

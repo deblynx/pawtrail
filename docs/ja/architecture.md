@@ -49,6 +49,7 @@ flowchart LR
 - `lint` はソースを読んで終わります。
 - `run` は出力先を消し、strace の下でサンドボックスの中のテストを起動し、記録を書いてから `verify` に進みます。
 - `verify` は前回の `run` の記録を読み直します。サンドボックスは使いません。`pawtrail.snap` や `pawtrail.json` を直して `verify` すると、テストを走らせ直さずに結果を確かめられます。
+- `run --manifest` と `verify --manifest` は、続けて新しい `manifest.json` を与えられたものと比べます(`manifest::compare`)。記録が別の場所で取られた(`run.json` のルートが違う)か無いときの `verify --manifest` は、判定せずに入力だけを確かめます(docs/ja/provenance.md)。
 - `accept` と `prune` は、最後の `report.json` の番号で `pawtrail.snap` を変え(その後でスナップショットが変わっていれば拒む。`report.json` が指紋を持つ)、続けて `verify` します。`review` は最後の `report.json` の違いを出します。`snapshot import` は `// pawtrail:` 注釈の理由を項目に移します(注釈から移るときに 1 回だけ)。
 
 ## モジュール

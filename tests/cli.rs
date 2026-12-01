@@ -282,6 +282,43 @@ fn verify_writes_the_manifest_of_the_run() {
     assert!(text.contains("records   DIFFERS") && text.contains("hook/x.jsonl  (none) → e3b0c442…"), "{text}");
 }
 
+/// A manifest whose records were made on another machine (run.json names another root), or are not here at all: the
+/// records cannot be judged again here (they name that machine's files); the inputs here are checked against the
+/// manifest's, the records' hashes when they are here, and the result shown is the manifest's
+#[test]
+fn a_manifest_from_elsewhere_checks_the_inputs_here() {
+    let root = format!("{}/tests/fixtures/good", common::root());
+    let out = TempDir::new("pawtrail-out-");
+    std::fs::write(out.path("exit-code"), "0").unwrap();
+    std::fs::write(out.path("strace.log"), "1  execve(\"/usr/bin/node\", [\"node\", \"t.mts\"], 0x0 /* 3 vars */) = 0\n").unwrap();
+    std::fs::write(
+        out.path("run.json"),
+        r#"{"root": "/home/runner/work/x/x", "pawtrail": {"version": "0.1.0", "hook": "h"}, "environment": {}, "programs": []}"#,
+    )
+    .unwrap();
+    assert_eq!(pawtrail(&["verify", &root, "--out", &out.0]).0, Some(0));
+    let saved = out.path("expected.json");
+    std::fs::copy(out.path("manifest.json"), &saved).unwrap();
+    let (code, text) = pawtrail(&["verify", &root, "--out", &out.0, "--manifest", &saved]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("records   same") && text.contains("inputs    same"), "{text}");
+    assert!(text.contains("the manifest's: passed, 0 failures") && text.contains("the records were made at /home/runner/work/x/x"), "{text}");
+    assert!(text.contains("The inputs here are the ones the manifest's result was made from."), "{text}");
+    assert!(!text.contains("# pawtrail results"), "not judged again: {text}");
+    // no records here at all: the inputs only
+    let empty = TempDir::new("pawtrail-out-");
+    let (code, text) = pawtrail(&["verify", &root, "--out", &empty.0, "--manifest", &saved]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("records   (not here: not compared)"), "{text}");
+    // a checkout of other inputs
+    let mut other: Value = serde_json::from_str(&std::fs::read_to_string(&saved).unwrap()).unwrap();
+    other["inputs"]["files"]["src/app.mts"] = "0".repeat(64).into();
+    std::fs::write(out.path("other.json"), other.to_string()).unwrap();
+    let (code, text) = pawtrail(&["verify", &root, "--out", &empty.0, "--manifest", &out.path("other.json")]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("src/app.mts  00000000… → cda5fbd5…") && text.contains("are not the ones"), "{text}");
+}
+
 /// Inputs that are not the manifest's (a source changed since): the result is not reproduced, and the file is named
 #[test]
 fn a_manifest_of_other_inputs_is_not_reproduced() {

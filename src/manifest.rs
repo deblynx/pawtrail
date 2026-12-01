@@ -102,6 +102,10 @@ pub struct Program {
 /// right after the tests, before anything could rebuild them)
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct RunFacts {
+    /// Where the tests ran (the directory of pawtrail.json): the records name their files by these paths, so they are
+    /// judged again only there
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
     pub pawtrail: Pawtrail,
     pub environment: BTreeMap<String, String>,
     pub programs: Vec<Program>,
@@ -358,11 +362,23 @@ pub fn read(path: &str) -> anyhow::Result<Manifest> {
     Ok(m)
 }
 
-/// The comparison of a manifest made now with an expected one (`verify --manifest`: the same records, judged again;
-/// `run --manifest`: a new run of the same inputs). The records (verify only), the inputs and the result must be the same;
-/// the pawtrail, the machine and the programs are shown when they differ. Returns the lines to print, and whether the
-/// result is reproduced
-pub fn compare(expected: &Manifest, now: &Manifest, rerun: bool, lang: crate::lang::Lang) -> (Vec<String>, bool) {
+/// What a comparison with a manifest compares
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    /// `verify --manifest` where the records were made: the records, the inputs and the result judged again
+    Again,
+    /// `run --manifest`: a new run of the same inputs; its result, the machine and the programs
+    Rerun,
+    /// `verify --manifest` elsewhere (the records name the files of another machine, and a Rust tool's stacks need its
+    /// binaries): the inputs here, and the records if they are here; the result is the manifest's, not judged again
+    Inputs,
+}
+
+/// The comparison of a manifest made now with an expected one. The records (`Again`; `Inputs` when they are here), the
+/// inputs and the result (not `Inputs`) must be the same; the pawtrail, the machine and the programs are shown when they
+/// differ. Returns the lines to print, and whether they are the same
+pub fn compare(expected: &Manifest, now: &Manifest, mode: Mode, lang: crate::lang::Lang) -> (Vec<String>, bool) {
+    let rerun = mode == Mode::Rerun;
     use crate::lang::Lang;
     let l = lang;
     let same = l.pick("same", "同じ");
@@ -392,6 +408,8 @@ pub fn compare(expected: &Manifest, now: &Manifest, rerun: bool, lang: crate::la
     };
     if rerun {
         out.push(format!("  {} {}", pad(l.pick("records", "記録"), 9), l.pick("(a new run: not compared)", "(新しい実行なので比べない)")));
+    } else if mode == Mode::Inputs && now.records.files.is_empty() {
+        out.push(format!("  {} {}", pad(l.pick("records", "記録"), 9), l.pick("(not here: not compared)", "(ここに無いので比べない)")));
     } else {
         files(l.pick("records", "記録"), &expected.records, &now.records, true, &mut out, &mut ok);
     }
@@ -425,7 +443,28 @@ pub fn compare(expected: &Manifest, now: &Manifest, rerun: bool, lang: crate::la
             }
         ));
     }
-    if expected.result.digest == now.result.digest {
+    if mode == Mode::Inputs {
+        let r = &expected.result;
+        let at = expected.run.as_ref().and_then(|r| r.root.clone()).unwrap_or_else(|| "?".into());
+        out.push(format!(
+            "  {} {}",
+            pad(l.pick("result", "結果"), 9),
+            match l {
+                Lang::En => format!(
+                    "the manifest's: {}, {} failures, {} (not judged again here: the records were made at {at})",
+                    if r.passed { "passed" } else { "failed" },
+                    r.failures,
+                    short(&r.digest)
+                ),
+                Lang::Ja => format!(
+                    "manifest のもの: {}、失敗 {} 件、{}(ここでは判定し直さない: 記録は {at} で取ったもの)",
+                    if r.passed { "合格" } else { "不合格" },
+                    r.failures,
+                    short(&r.digest)
+                ),
+            }
+        ));
+    } else if expected.result.digest == now.result.digest {
         out.push(format!("  {} {} {}", pad(l.pick("result", "結果"), 9), pad(same, 9), short(&now.result.digest)));
     } else {
         ok = false;
@@ -437,13 +476,17 @@ pub fn compare(expected: &Manifest, now: &Manifest, rerun: bool, lang: crate::la
             out.push(format!("            + {line}"));
         }
     }
-    out.push(match (ok, rerun, l) {
+    out.push(match (ok, mode, l) {
+        (true, Mode::Inputs, Lang::En) => "The inputs here are the ones the manifest's result was made from.".into(),
+        (true, Mode::Inputs, Lang::Ja) => "ここの入力は、manifest の結果を作った入力と同じです。".into(),
+        (false, Mode::Inputs, Lang::En) => "The inputs here are not the ones the manifest's result was made from.".into(),
+        (false, Mode::Inputs, Lang::Ja) => "ここの入力は、manifest の結果を作った入力と違います。".into(),
         (true, _, Lang::En) => "The result is reproduced.".into(),
         (true, _, Lang::Ja) => "結果は再現しました。".into(),
-        (false, false, Lang::En) => "The result is not reproduced from these records and inputs.".into(),
-        (false, false, Lang::Ja) => "この記録と入力からは、結果は再現しませんでした。".into(),
-        (false, true, Lang::En) => "The result is not reproduced by running the tests again.".into(),
-        (false, true, Lang::Ja) => "テストを走らせ直しても、結果は再現しませんでした。".into(),
+        (false, Mode::Again, Lang::En) => "The result is not reproduced from these records and inputs.".into(),
+        (false, Mode::Again, Lang::Ja) => "この記録と入力からは、結果は再現しませんでした。".into(),
+        (false, Mode::Rerun, Lang::En) => "The result is not reproduced by running the tests again.".into(),
+        (false, Mode::Rerun, Lang::Ja) => "テストを走らせ直しても、結果は再現しませんでした。".into(),
     });
     (out, ok)
 }
