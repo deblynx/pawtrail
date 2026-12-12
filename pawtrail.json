@@ -1,5 +1,5 @@
 {
-  "$comment": "pawtrail audits itself: its tests (built beforehand: cargo test --release --no-run) run in its sandbox, and the operations of its Rust code are told apart by their stacks; what its code does is in pawtrail.snap. The directories the tests give pawtrail are {out} (--out and --report) and {project} (a project with its pawtrail.json and pawtrail.snap): the tests make them as {tmp}/pawtrail-out-<digits> and {tmp}/pawtrail-<what>-<digits>. The tests that run the sandbox themselves skip there before starting anything (strace cannot run under strace). The tests of the JS hook start Node with the hook writing its records elsewhere (connecting to localhost, which is also ::1 where /etc/hosts says so): allow.tests. pawtrail's own mkdtemp names its directories with 6 random letters and digits (snapshot.generalize). The property tests run with few cases here (PAWTRAIL_PROPTEST_CASES): the audit is about the operations; the test step runs them in full.",
+  "$comment": "pawtrail audits itself: its tests (built beforehand: cargo test --release --no-run) run in its sandbox, and the operations of its Rust code are told apart by their stacks; what its code does is in pawtrail.snap. The directories the tests give pawtrail are {out} (--out and --report) and {project} (a project with its pawtrail.json and pawtrail.snap): the tests make them as {tmp}/pawtrail-out-<digits> and {tmp}/pawtrail-<what>-<digits>. The tests that run the sandbox themselves skip there before starting anything (strace cannot run under strace). The tests of the JS hook start Node with the hook writing its records elsewhere (connecting to localhost, which is also ::1 where /etc/hosts says so): allow.tests. pawtrail's own mkdtemp names its directories with 6 random letters and digits (snapshot.generalize). The property tests run with few cases here (PAWTRAIL_PROPTEST_CASES): the audit is about the operations; the test step runs them in full. cargo's locks in CARGO_HOME, wherever it is, are not reported (ignore).",
   "sources": [
     "src",
     "assets"
@@ -55,9 +55,9 @@
   "ignore": {
     "fs.write": [
       "/dev/**",
-      "{home}/.cargo/.package-cache",
-      "{home}/.cargo/.package-cache-mutate",
-      "{home}/.cargo/.global-cache"
+      "/**/.package-cache",
+      "/**/.package-cache-mutate",
+      "/**/.global-cache"
     ]
   }
 }

@@ -2,7 +2,9 @@
 
 English | [日本語](README.ja.md)
 
-pawtrail runs a tool's tests in a sandbox, records every external operation they cause (file writes, network connections, started processes), and checks the records against a snapshot of what the tool does, `pawtrail.snap`, committed with the tool: which function makes which operation on which target. A difference is shown for review, and accepted on the command line. It works on Node.js and Rust tools, on Linux, and needs no change to the tool's code.
+pawtrail runs the tests of a Node.js or Rust tool on Linux in a sandbox, records the file writes, network connections and started processes it observes, and checks them against an approved snapshot of what the tool does, `pawtrail.snap`, committed with the tool: which function makes which operation on which target. A difference is shown for review and accepted on the command line, so that an unintended external operation is found in code review. It needs no change to the tool's code.
+
+It sees only what the tests make the tool do, and does not record file reads; matching its two records is approximate in places, and it is not a sandbox for running untrusted code ([Limitations](#limitations), [Trust boundary](#trust-boundary)).
 
 ```console
 $ pawtrail run tests/fixtures/good
@@ -69,7 +71,7 @@ page embedded.
    ([the settings](docs/reference.md#pawtrailjson)).
 
    ```json
-   { "sources": ["src"], "tests": ["test"], "command": ["node", "--test", "test/"] }
+   { "sources": ["src"], "tests": ["test"], "command": ["node", "--test"] }
    ```
 
 2. `pawtrail run` runs the tests in the sandbox. The first time, every operation is new.
@@ -95,7 +97,7 @@ page embedded.
   ([docs/provenance.md](docs/provenance.md)).
 - `--lang <en|ja>` (or `PAWTRAIL_LANG=ja`): the language of the reports and of the terminal output.
 - `pawtrail --version` prints the version.
-- Exit codes: 0 no failures, 1 failures, 2 errors.
+- Exit codes: 0 no failures, 1 failures, 2 errors. With `--manifest`, 0 means the result was reproduced and 1 that it was not, whatever the result is: a reproduced result with failures exits with 0, so check the result too.
 
 The numbers come from the last `verify`, and are the same in the terminal, `report.html` and the pull request comment.
 `accept`, `prune` and `review` refuse them once `pawtrail.snap` has changed since that verify. `accept` and `prune`

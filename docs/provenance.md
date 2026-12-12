@@ -59,7 +59,9 @@ pawtrail verify --manifest pawtrail-report/manifest.json --out pawtrail-report
 The first check says that this workflow, in this repository, on that commit, made the manifest. The second says that the
 inputs of your checkout are the ones the result was made from (file by file), and that the records in the artifact are the
 manifest's. The records name the files of the CI machine, and a Rust tool's stacks need its binaries, so they are not
-judged again here: the result shown is the manifest's, signed. The exit code is 0 when everything is the same, 1 when not.
+judged again here: the result shown is the manifest's, signed. The exit code is 0 when everything is the same, 1 when not,
+whatever the result is: a result with failures that is reproduced exits with 0, so a CI step that compares also checks
+the result.
 
 What the signature does not say: that the code that ran was honest. The audit job runs the code under audit; for
 pawtrail's own audit that is pawtrail itself, which a pull request can change. The signature is worth most when a pinned
