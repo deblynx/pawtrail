@@ -1,10 +1,9 @@
-//! A flat syntax tree of a JavaScript / TypeScript file, shaped like the TypeScript compiler's tree (the first implementation
-//! of pawtrail used the TypeScript compiler; its results are the golden files of tests/golden.rs): parsed with oxc, then
-//! adjusted where the two trees differ:
+//! A flat syntax tree of a JavaScript / TypeScript file, for the classification: parsed with oxc, then adjusted so that
+//! a node is one piece of code as the classification reads it:
 //!
-//! - `export function f` / `export const x`: TypeScript has no export node; the declaration starts at `export`
-//! - methods, getters, setters, constructors: TypeScript has one function-like node from the name on; oxc has a method
-//!   node around a function node that starts at `(` (the function node is dropped here)
+//! - `export function f` / `export const x`: no export node; the declaration starts at `export`
+//! - methods, getters, setters, constructors: one function-like node from the name on (oxc has a method node around a
+//!   function node that starts at `(`; the function node is dropped here)
 //! - arrow functions with an expression body: the body is the expression
 //!
 //! Offsets are UTF-8 bytes (oxc's spans).

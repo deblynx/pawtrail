@@ -81,7 +81,7 @@ fn an_option_without_its_value_is_refused_before_anything_is_removed() {
 }
 
 /// `--json` is lint's: with another command it is refused (exit 2) before anything is removed, never a pass that audited
-/// nothing (run --json and verify --json used to print the lint and exit 0)
+/// nothing
 #[test]
 fn json_is_refused_outside_lint() {
     let root = format!("{}/tests/fixtures/bad", common::root());
@@ -263,7 +263,7 @@ fn verify_writes_the_manifest_of_the_run() {
         m
     };
     let m = verify();
-    assert_eq!(m.format, 2);
+    assert_eq!(m.format, 1);
     assert_eq!(m.pawtrail.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(m.pawtrail.sha256, sha256_file(env!("CARGO_BIN_EXE_pawtrail")));
     assert_eq!(m.records.files.get("strace.log"), sha256_file(&out.path("strace.log")).as_ref());
@@ -283,10 +283,7 @@ fn verify_writes_the_manifest_of_the_run() {
     let report: Value = serde_json::from_str(&std::fs::read_to_string(out.path("report.json")).unwrap()).unwrap();
     assert_eq!(report["manifest"]["result"]["digest"], m.result.digest.as_str());
     let md = std::fs::read_to_string(out.path("report.md")).unwrap();
-    assert!(
-        md.contains("## How far to trust this run") && md.contains("| Recording self-check | not run (records made by hand, or by an earlier version) |"),
-        "{md}"
-    );
+    assert!(md.contains("## How far to trust this run") && md.contains("| Recording self-check | none in the records |"), "{md}");
     // checked against itself: reproduced, exit code 0 whatever the verdict
     let saved = out.path("expected.json");
     std::fs::copy(out.path("manifest.json"), &saved).unwrap();
@@ -303,7 +300,7 @@ fn verify_writes_the_manifest_of_the_run() {
     assert!(text.contains("result    DIFFERS") && text.contains("- passed false") && text.contains("+ passed true"), "{text}");
     assert!(text.contains("The result is not reproduced from these records and inputs."), "{text}");
     // not a manifest, another format
-    std::fs::write(out.path("other.json"), r#"{"format": 2}"#).unwrap();
+    std::fs::write(out.path("other.json"), r#"{"format": 1}"#).unwrap();
     let (code, text) = pawtrail(&["verify", &root, "--out", &out.0, "--manifest", &out.path("other.json")]);
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("not a manifest of pawtrail"), "{text}");

@@ -485,9 +485,7 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
     if cmd != "run" {
         match &run_read {
             Err(why) => missing.push(why.clone()),
-            Ok(RunFacts { records: None, .. }) => {
-                missing.push(format!("{run_file}: no hashes of the records (made by hand, or by an earlier pawtrail: run again)"))
-            }
+            Ok(RunFacts { records: None, .. }) => missing.push(format!("{run_file}: no hashes of the records (not left by `pawtrail run`: run again)")),
             Ok(RunFacts { records: Some(made), .. }) => {
                 let differ = manifest::records_changed(made, &manifest::records_of_run(&p.out));
                 if !differ.is_empty() {
@@ -512,7 +510,7 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
     if changed.is_some() && !missing.is_empty() {
         return Err(not_changed(&missing));
     }
-    // The recording self-check of the run (records made by hand, or by an earlier version, have none)
+    // The recording self-check of the run (records made by hand have none)
     let self_check = util::exists(&run::probe_paths(&p).out).then(|| run::probe_steps(&p, &config.root, with_node));
     if let Some(steps) = &self_check {
         let lacking: Vec<&str> = steps.iter().filter(|(_, seen)| !seen).map(|(what, _)| what.as_str()).collect();

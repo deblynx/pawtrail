@@ -41,7 +41,7 @@ fn ratio(n: usize, d: usize, unit: &str, lang: Lang) -> String {
     }
 }
 
-/// " (detail)" in English, " (detail)" or "(detail)" in Japanese (as the reports were first written)
+/// " (detail)" in English, " (detail)" or "(detail)" in Japanese
 fn paren(s: &str, space: bool, lang: Lang) -> String {
     if lang == Lang::En || space {
         format!(" ({s})")
@@ -64,7 +64,7 @@ pub fn trust_rows(m: &Manifest, lang: Lang) -> Vec<(String, String)> {
     rows.push((
         n("Recording self-check", "記録の自己点検"),
         match &t.self_check {
-            None => n("not run (records made by hand, or by an earlier version)", "なし(手で作った記録か、以前の版の記録)"),
+            None => n("none in the records", "記録にありません"),
             Some(steps) => {
                 let lacking: Vec<&str> = steps.iter().filter(|(_, ok)| !ok).map(|(s, _)| s.as_str()).collect();
                 match (lacking.is_empty(), l) {

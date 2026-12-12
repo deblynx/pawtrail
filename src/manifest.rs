@@ -21,7 +21,7 @@ use std::io::Read;
 pub const RUN_FILE: &str = "run.json";
 pub const MANIFEST_FILE: &str = "manifest.json";
 /// The version of the manifest's format
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 1;
 
 pub fn sha256_bytes(b: &[u8]) -> String {
     format!("{:x}", Sha256::digest(b))
@@ -391,7 +391,6 @@ pub fn read(path: &str) -> anyhow::Result<Manifest> {
     let text = std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
     let m: Manifest = serde_json::from_str(&text).map_err(|e| anyhow::anyhow!("{path}: not a manifest of pawtrail: {e}"))?;
     if m.format != FORMAT {
-        // (format 1 had the test command as configured, secrets included, and no hash of it: nothing to compare with)
         anyhow::bail!("{path}: manifest format {} (this pawtrail reads format {FORMAT}: make the manifest again with it)", m.format);
     }
     Ok(m)

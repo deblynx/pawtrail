@@ -1,5 +1,5 @@
-//! Helpers that behave like the Node.js functions the reports were first written with (path.*, Number#toFixed, String#trim,
-//! string comparison), so both implementations write the same reports.
+//! Helpers that behave like their Node.js counterparts (path.*, Number#toFixed, String#trim, string comparison), so that
+//! what the JS hook records and what pawtrail computes compare alike.
 
 use std::cmp::Ordering;
 

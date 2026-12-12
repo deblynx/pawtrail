@@ -229,7 +229,7 @@ fn secrets_in_call_arguments_are_masked() {
         pawtrail::util::redact_value(&serde_json::json!(["true", ["--password", "-DASH_SECRET"]])),
         serde_json::json!(["true", ["--password", "<secret>"]])
     );
-    // Fields named like a secret or data, as the hook masks them (a record it did not write: older, or made by hand); what
+    // Fields named like a secret or data, as the hook masks them (a record it did not write: made by hand); what
     // the hook masked already is kept, not measured again
     assert_eq!(
         pawtrail::util::redact_value(&serde_json::json!([{
@@ -1416,18 +1416,17 @@ fn the_manifest_masks_the_command_and_compares_its_hash() {
     assert!(!same && !lines.join("\n").contains("hunter2") && lines.iter().any(|l| l.contains("<secret>")), "{lines:?}");
 }
 
-/// A manifest of format 1 (the command unmasked, with no hash of it) is refused with what to do, not compared
+/// A manifest of another format is refused with what to do, not compared
 #[test]
-fn a_manifest_of_an_earlier_format_is_refused() {
+fn a_manifest_of_another_format_is_refused() {
     use pawtrail::manifest::{read, Manifest, FORMAT};
     let dir = common::TempDir::new("pawtrail-manifest-");
     let path = dir.path("manifest.json");
     let mut v = serde_json::to_value(Manifest { format: FORMAT, ..Manifest::default() }).unwrap();
     std::fs::write(&path, v.to_string()).unwrap();
     assert!(read(&path).is_ok());
-    v["format"] = 1.into();
-    v["inputs"].as_object_mut().unwrap().remove("command_sha256");
+    v["format"] = (FORMAT + 1).into();
     std::fs::write(&path, v.to_string()).unwrap();
     let e = read(&path).unwrap_err().to_string();
-    assert!(e.contains("manifest format 1") && e.contains(&format!("reads format {FORMAT}")) && e.contains("again"), "{e}");
+    assert!(e.contains(&format!("manifest format {}", FORMAT + 1)) && e.contains(&format!("reads format {FORMAT}")) && e.contains("again"), "{e}");
 }
