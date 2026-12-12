@@ -788,6 +788,7 @@ fn the_snapshot_is_reviewed_and_changed_on_the_command_line() {
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("  src/a.mts#save    function save(dir: string): void\n    [1] fs.write {tmp}/out/a.txt  (1 time)"), "{text}");
     assert!(text.contains("tests: saves"), "{text}");
+    assert!(text.contains("Accept: pawtrail accept <n>") && !text.contains("No differences"), "{text}");
     let (code, text) = cmd(&["accept", "2"]);
     assert_eq!((code, text.contains("2 is not a new operation of the last verify")), (Some(2), true), "{text}");
     let (code, text) = cmd(&["accept", "1", "--as", "{tmp}/elsewhere/**"]);
@@ -808,12 +809,16 @@ fn the_snapshot_is_reviewed_and_changed_on_the_command_line() {
         text.contains("Unused entries (reported only: the tests did not reach them, or the tool no longer does this): 1") && text.contains("[1] exec git"),
         "{text}"
     );
+    assert!(text.contains("remove unused entries: pawtrail prune <n>") && !text.contains("No differences"), "{text}");
     let (code, text) = cmd(&["accept", "1"]);
     assert_eq!((code, text.contains("1 is not a new operation")), (Some(2), true), "{text}");
     let (code, text) = cmd(&["prune", "--all"]);
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("prune: 1 entry removed from pawtrail.snap"), "{text}");
     assert!(!snap().contains("load"), "{}", snap());
+    let (code, text) = cmd(&["review"]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("No differences from the snapshot.") && !text.contains("Accept:"), "{text}");
 }
 
 /// Coverage below its floor: the failure, and where (the CI log is often all one has), in either language

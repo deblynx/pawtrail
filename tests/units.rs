@@ -1339,6 +1339,7 @@ function t(x) {
   if (x) { if (x) throw new Error('a'); h(); }
   if (x) { throw new TypeError(String(x)); }
   if (x) { throw new Problem('x'); }
+  if (x) { }
 }
 ";
     let (missed, ignored) = run(
@@ -1354,11 +1355,15 @@ function t(x) {
             ("branch", "{ if (x) throw new Error('a'); h(); }"),
             ("branch", "{ throw new TypeError(String(x)); }"),
             ("branch", "{ throw new Problem('x'); }"),
+            ("branch", "{ }"),
         ],
         &[vec![6], vec![7], vec![8]],
         0,
     );
-    assert_eq!(missed, ["low empty", "low empty", "low empty", "low empty", "low value", "review state", "low throw", "review call", "low throw", "low throw"]);
+    assert_eq!(
+        missed,
+        ["low empty", "low empty", "low empty", "low empty", "low value", "review state", "low throw", "review call", "low throw", "low throw", "low empty"]
+    );
     assert_eq!(ignored, ["review state", "low throw", "review call"]);
     assert_eq!(
         // (an exclusion past the last line too: `ignore next 3` at the end of a file)
