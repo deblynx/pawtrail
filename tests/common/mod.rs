@@ -88,3 +88,13 @@ pub fn sandbox_usable() -> bool {
     }
     ok
 }
+
+/// Writes in run.json the hashes of the records in `out`, as a run leaves them (records made by hand, or changed by a
+/// test on purpose): call it once they are written
+#[allow(dead_code)]
+pub fn seal(out: &str) {
+    let file = format!("{out}/{}", pawtrail::manifest::RUN_FILE);
+    let mut facts: pawtrail::manifest::RunFacts = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    facts.records = Some(pawtrail::manifest::records_of_run(out));
+    std::fs::write(&file, serde_json::to_string_pretty(&facts).unwrap()).unwrap();
+}

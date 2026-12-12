@@ -1463,3 +1463,42 @@ fn rust_annotations_cover_the_largest_item_on_the_line() {
     assert_eq!(l.annotations.iter().map(|a| (a.start, a.end)).collect::<Vec<_>>(), [(2, 4)]);
     assert!(l.issues.is_empty(), "{:?}", l.issues.iter().map(|i| &i.message).collect::<Vec<_>>());
 }
+
+/// The manifest shows the test command with its secrets masked, as the reports do, and compares it by the hash of the
+/// command as configured: a changed secret is a changed command, though both read `<secret>`
+#[test]
+fn the_manifest_masks_the_command_and_compares_its_hash() {
+    use pawtrail::manifest::{compare, inputs, Manifest, Mode};
+    let lint = LintResult { files: vec![], sinks: vec![], annotations: vec![], issues: vec![], test_code: vec![] };
+    let argv = |pw: &str| ["node", "--test", "--password", pw].map(String::from).to_vec();
+    let a = inputs("/nonexistent", &argv("hunter2a"), &lint, &[]);
+    assert_eq!(a.command, ["node", "--test", "--password", "<secret>"]);
+    assert!(!serde_json::to_string(&a).unwrap().contains("hunter2"), "{a:?}");
+    let b = inputs("/nonexistent", &argv("hunter2b"), &lint, &[]);
+    assert_eq!(a.command, b.command);
+    assert_ne!(a.command_sha256, b.command_sha256);
+    let m = |i| Manifest { inputs: i, ..Manifest::default() };
+    assert!(compare(&m(a.clone()), &m(a.clone()), Mode::Inputs, Lang::En).1);
+    let (lines, same) = compare(&m(a.clone()), &m(b), Mode::Inputs, Lang::En);
+    assert!(!same && lines.iter().any(|l| l.contains("command")), "{lines:?}");
+    // a manifest made elsewhere with the secret in it: the comparison does not print it
+    let raw = pawtrail::manifest::Inputs { command: argv("hunter2c"), command_sha256: String::new(), ..a.clone() };
+    let (lines, same) = compare(&m(raw), &m(a), Mode::Inputs, Lang::En);
+    assert!(!same && !lines.join("\n").contains("hunter2") && lines.iter().any(|l| l.contains("<secret>")), "{lines:?}");
+}
+
+/// A manifest of format 1 (the command unmasked, with no hash of it) is refused with what to do, not compared
+#[test]
+fn a_manifest_of_an_earlier_format_is_refused() {
+    use pawtrail::manifest::{read, Manifest, FORMAT};
+    let dir = common::TempDir::new("pawtrail-manifest-");
+    let path = dir.path("manifest.json");
+    let mut v = serde_json::to_value(Manifest { format: FORMAT, ..Manifest::default() }).unwrap();
+    std::fs::write(&path, v.to_string()).unwrap();
+    assert!(read(&path).is_ok());
+    v["format"] = 1.into();
+    v["inputs"].as_object_mut().unwrap().remove("command_sha256");
+    std::fs::write(&path, v.to_string()).unwrap();
+    let e = read(&path).unwrap_err().to_string();
+    assert!(e.contains("manifest format 1") && e.contains(&format!("reads format {FORMAT}")) && e.contains("again"), "{e}");
+}

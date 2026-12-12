@@ -94,6 +94,12 @@ fn last_findings(report_dir: &str, snap_text: &str, lang: Lang) -> Result<Vec<Va
     Ok(v.get("findings").and_then(Value::as_array).cloned().unwrap_or_default())
 }
 
+/// The records the last verify judged, by their hashes (None: a report without them)
+fn last_records(report_dir: &str) -> Option<manifest::Files> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(util::join(&[report_dir, "report.json"])).ok()?).ok()?;
+    serde_json::from_value(v.get("manifest")?.get("records")?.clone()).ok()
+}
+
 /// The findings with these numbers and this rule; every number must be one
 fn numbered<'a>(findings: &'a [Value], numbers: &[usize], all: bool, rule: &str, lang: Lang) -> Result<Vec<&'a Value>> {
     let of_rule: Vec<&Value> = findings.iter().filter(|f| f["rule"] == rule).collect();
@@ -311,7 +317,28 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
     let config = config::load_config(&dir)?;
     let out_dir = verify::canon(&util::resolve(&[out.as_deref().unwrap_or(&util::join(&[&config.root, ".pawtrail"]))]));
     let mut p = run::run_paths(&out_dir);
+    // The paths the run had (its output and temporary directories, kept in run.json): the records name their files by
+    // them, wherever the records are now (an artifact downloaded elsewhere)
+    let earlier: Option<RunFacts> = std::fs::read_to_string(util::join(&[&p.out, manifest::RUN_FILE])).ok().and_then(|t| serde_json::from_str(&t).ok());
+    let mut pj = run::judged_paths(&p, earlier.as_ref().and_then(|f| f.out.as_deref()), earlier.as_ref().and_then(|f| f.tmp.as_deref()));
     let rep = util::resolve(&[report_dir.as_deref().unwrap_or(&p.out)]);
+    // The manifest compared against stays as it is: written over, a second comparison would compare the result with itself
+    let compared_here = expected.as_ref().is_some_and(|(f, _)| same_file(f, &util::join(&[&rep, manifest::MANIFEST_FILE])));
+    // (run clears its output directory, and writes its manifest where the reports go: either would lose it)
+    if let (Some((file, _)), "run") = (&expected, cmd.as_str()) {
+        if compared_here || inside(file, &p.out) {
+            bail!(
+                "{}",
+                lang.pick(
+                    &format!(
+                        "--manifest {file}: the run would delete it or write its own over it: move it out of {} (and of the --report directory) first",
+                        p.out
+                    ),
+                    &format!("--manifest {file}: この実行で消えるか上書きされます。先に {} (と --report のディレクトリ)の外へ移してください", p.out)
+                )
+            );
+        }
+    }
     let snap_path = util::join(&[&config.root, SNAPSHOT_FILE]);
     let mut snap_text = snapshot_text(&config.root)?;
     let mut snapshot = Snapshot::parse(&snap_text)?;
@@ -320,11 +347,27 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
         review(&last_findings(&rep, &snap_text, lang)?, lang);
         return Ok(0);
     }
+    // accept and prune: what they print once pawtrail.snap is written
+    let mut changed: Option<String> = None;
     if cmd == "accept" || cmd == "prune" {
         let findings = last_findings(&rep, &snap_text, lang)?;
+        // The numbers are those of the records the last verify judged: not of other records
+        if let Some(judged) = last_records(&rep) {
+            let differ = manifest::records_changed(&judged, &manifest::records(&p.out));
+            if !differ.is_empty() {
+                bail!(
+                    "{}\n  {}",
+                    lang.pick(
+                        &format!("{SNAPSHOT_FILE} not changed: the records changed since the last verify (run `pawtrail verify` on whole records)"),
+                        &format!("{SNAPSHOT_FILE} は変えていません: 最後の verify のあとで実行の記録が変わっています(記録が揃った状態で `pawtrail verify` を実行してください)")
+                    ),
+                    differ.join("\n  ")
+                );
+            }
+        }
         if cmd == "accept" {
             let chosen = numbered(&findings, &numbers, all, "new", lang)?;
-            let vars = verify::default_vars(&config, &p.tmp, &p.coverage)?;
+            let vars = verify::default_vars(&config, &pj.tmp, &pj.coverage)?;
             for f in &chosen {
                 let mut e = entry_of(f)?;
                 if let Some(pattern) = &as_pattern {
@@ -349,27 +392,21 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
                 }
                 snapshot.entries.push(e);
             }
-            println!(
-                "{}",
-                match lang {
-                    Lang::En => format!("accept: {} entr{} added to {SNAPSHOT_FILE}", chosen.len(), if chosen.len() == 1 { "y" } else { "ies" }),
-                    Lang::Ja => format!("accept: {SNAPSHOT_FILE} に {} 件の項目を足しました", chosen.len()),
-                }
-            );
+            changed = Some(match lang {
+                Lang::En => format!("accept: {} entr{} added to {SNAPSHOT_FILE}", chosen.len(), if chosen.len() == 1 { "y" } else { "ies" }),
+                Lang::Ja => format!("accept: {SNAPSHOT_FILE} に {} 件の項目を足しました", chosen.len()),
+            });
         } else {
             let chosen = numbered(&findings, &numbers, all, "not-seen", lang)?;
             let gone: Vec<Entry> = chosen.iter().map(|f| entry_of(f)).collect::<Result<_>>()?;
             snapshot.entries.retain(|e| !gone.iter().any(|g| g.key() == e.key()));
-            println!(
-                "{}",
-                match lang {
-                    Lang::En => format!("prune: {} entr{} removed from {SNAPSHOT_FILE}", gone.len(), if gone.len() == 1 { "y" } else { "ies" }),
-                    Lang::Ja => format!("prune: {SNAPSHOT_FILE} から {} 件の項目を消しました", gone.len()),
-                }
-            );
+            changed = Some(match lang {
+                Lang::En => format!("prune: {} entr{} removed from {SNAPSHOT_FILE}", gone.len(), if gone.len() == 1 { "y" } else { "ies" }),
+                Lang::Ja => format!("prune: {SNAPSHOT_FILE} から {} 件の項目を消しました", gone.len()),
+            });
         }
+        // (written once the records are known to be there and whole: below, before the reports)
         snap_text = snapshot.to_text();
-        write(&snap_path, &snap_text)?;
         snapshot = Snapshot::parse(&snap_text)?;
         // Then verify again: new numbers, and the reports of the snapshot as it is now
         cmd = "verify".into();
@@ -377,8 +414,9 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
 
     if cmd == "run" {
         p = run::prepare_run(p, &config)?;
+        pj = run::judged_paths(&p, None, None);
     }
-    let vars = verify::default_vars(&config, &p.tmp, &p.coverage)?;
+    let vars = verify::default_vars(&config, &pj.tmp, &pj.coverage)?;
     let l = lint::lint(&config.root, &config.sources)?;
     if cmd == "snapshot import" {
         let lonely = import_annotations(&mut snapshot, &l, &config.root);
@@ -444,6 +482,35 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
         }
     }
     let exit_file = util::join(&[&p.out, "exit-code"]);
+    if cmd != "run" {
+        // Nothing of a run (no records, and not the output directory of a run that left none): nothing to verify, and
+        // the reports are not written (they would make a directory that a later run, not knowing it, refuses to clear)
+        if ![&p.strace, &exit_file, &util::join(&[&p.out, run::OUT_MARK])].iter().any(|f| util::exists(f)) {
+            bail!(
+                "{}",
+                lang.pick(
+                    &format!("{}: no records of a run (no strace.log or exit-code): run first (pawtrail run)", p.out),
+                    &format!("{}: 実行の記録がありません(strace.log も exit-code もありません)。先に pawtrail run を実行してください", p.out)
+                )
+            );
+        }
+        // Records made in another directory name the files there: they are judged again only there
+        if let Some(r) = earlier.as_ref().and_then(|f| f.root.as_deref()).filter(|r| *r != config.root) {
+            bail!(
+                "{}",
+                match lang {
+                    Lang::En => format!(
+                        "{}: the records were made in {r}, not in {}: they name the files there, so they can be judged again only there. To check them against this checkout, use verify --manifest <their manifest.json> (docs/provenance.md)",
+                        p.out, config.root
+                    ),
+                    Lang::Ja => format!(
+                        "{}: この記録は {r} で作られたもので、{} ではありません。記録はそこにあるファイルを指すため、再判定できるのはそこだけです。この作業コピーと照合するには verify --manifest <その manifest.json> を使ってください(docs/ja/provenance.md)",
+                        p.out, config.root
+                    ),
+                }
+            );
+        }
+    }
     // A tool with JavaScript sources: the probe also checks Node with the JS hook
     let with_node = l.files.iter().any(|f| !f.ends_with(".rs"));
     if cmd == "run" {
@@ -463,13 +530,21 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
     if cmd == "run" {
         let facts = RunFacts {
             root: Some(config.root.clone()),
+            out: Some(p.out.clone()),
+            tmp: Some(p.tmp.clone()),
             pawtrail: manifest::Pawtrail::this(),
             environment: run::environment(with_node),
             programs: strace.as_ref().map(|s| manifest::programs(s, &vars.list)).unwrap_or_default(),
+            records: Some(manifest::records_of_run(&p.out)),
         };
         write(&run_file, &(serde_json::to_string_pretty(&facts)? + "\n"))?;
     }
-    let run_facts: Option<RunFacts> = std::fs::read_to_string(&run_file).ok().and_then(|t| serde_json::from_str(&t).ok());
+    // (missing, or not read: then nothing says what the run left, which is a broken record too)
+    let run_read: std::result::Result<RunFacts, String> = match std::fs::read_to_string(&run_file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!("{run_file}: missing (it keeps the hashes of the records as the run left them)")),
+        Err(e) => Err(format!("{run_file}: {e}")),
+        Ok(t) => serde_json::from_str(&t).map_err(|e| format!("{run_file}: broken ({e})")),
+    };
     // Without these records nothing was audited: no finding is not a pass
     let mut missing = vec![];
     if exit_code.is_none() {
@@ -479,6 +554,38 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
         None => missing.push(format!("{}: missing", p.strace)),
         Some(s) if !s.started => missing.push(format!("{}: the tests' command never started", p.strace)),
         Some(_) => {}
+    }
+    // Records that are no longer those the run left (a log cut short, a file lost): what is missing from them would not
+    // be judged, and could hide what the tests did
+    if cmd != "run" {
+        match &run_read {
+            Err(why) => missing.push(why.clone()),
+            Ok(RunFacts { records: None, .. }) => {
+                missing.push(format!("{run_file}: no hashes of the records (made by hand, or by an earlier pawtrail: run again)"))
+            }
+            Ok(RunFacts { records: Some(made), .. }) => {
+                let differ = manifest::records_changed(made, &manifest::records_of_run(&p.out));
+                if !differ.is_empty() {
+                    missing.push(format!("the records are not those the run left ({})", differ.join(", ")));
+                }
+            }
+        }
+    }
+    let run_facts = run_read.ok();
+    // accept and prune change pawtrail.snap only once the records were read whole and verified against it: until then,
+    // any record missing or broken leaves it as it was
+    let not_changed = |why: &[String]| {
+        anyhow::anyhow!(
+            "{}\n  {}",
+            lang.pick(
+                &format!("{SNAPSHOT_FILE} not changed: the records of the run are missing or broken"),
+                &format!("{SNAPSHOT_FILE} は変えていません: 実行の記録が無いか壊れています")
+            ),
+            why.join("\n  ")
+        )
+    };
+    if changed.is_some() && !missing.is_empty() {
+        return Err(not_changed(&missing));
     }
     // The recording self-check of the run (records made by hand, or by an earlier version, have none)
     let self_check = util::exists(&run::probe_paths(&p).out).then(|| run::probe_steps(&p, &config.root, with_node));
@@ -498,25 +605,30 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
     }
     // The directory given with --report
     std::fs::create_dir_all(&rep)?;
+    // (where the run wrote them: the records name these paths)
     let own: Vec<String> = vec![
-        p.hook.clone(),
-        p.strace.clone(),
-        p.coverage.clone(),
-        util::join(&[&p.out, "tmpdir"]),
-        util::join(&[&p.out, "exit-code"]),
-        util::join(&[&p.out, "report.md"]),
-        util::join(&[&p.out, "report.json"]),
-        util::join(&[&p.out, "report.html"]),
-        util::join(&[&p.out, "comment.md"]),
-        util::join(&[&p.out, run::OUT_MARK]),
-        run_file.clone(),
-        util::join(&[&p.out, manifest::MANIFEST_FILE]),
+        pj.hook.clone(),
+        pj.strace.clone(),
+        pj.coverage.clone(),
+        util::join(&[&pj.out, "tmpdir"]),
+        util::join(&[&pj.out, "exit-code"]),
+        util::join(&[&pj.out, "report.md"]),
+        util::join(&[&pj.out, "report.json"]),
+        util::join(&[&pj.out, "report.html"]),
+        util::join(&[&pj.out, "comment.md"]),
+        util::join(&[&pj.out, run::OUT_MARK]),
+        util::join(&[&pj.out, manifest::RUN_FILE]),
+        util::join(&[&pj.out, manifest::MANIFEST_FILE]),
     ];
+    let hook = match verify::read_hook_logs(&p.hook) {
+        Err(e) if changed.is_some() => return Err(not_changed(&[e.to_string()])),
+        r => r?,
+    };
     let v = verify::verify(&verify::VerifyInput {
         config: &config,
         lint: &l,
         snapshot: &snapshot,
-        hook: verify::read_hook_logs(&p.hook)?,
+        hook,
         strace,
         vars: &vars,
         own_paths: own,
@@ -526,6 +638,14 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
         symbolize: None,
         sites: None,
     })?;
+    if let Some(done) = &changed {
+        let broken: Vec<String> = v.findings.iter().filter(|f| f.rule == "records-missing").filter_map(|f| f.detail.clone()).collect();
+        if !broken.is_empty() {
+            return Err(not_changed(&broken));
+        }
+        write(&snap_path, &snap_text)?;
+        println!("{done}");
+    }
     let cov = coverage.as_deref();
     // What the result was made from, by their hashes, and how far to trust it
     let m = Manifest {
@@ -537,46 +657,59 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
         result: manifest::outcome(&v.findings, &v.entries, &config.generalize),
         trust: manifest::trust(&v.summary, &v.findings, &v.captures, &l, cov, self_check),
     };
-    write(&util::join(&[&rep, manifest::MANIFEST_FILE]), &(serde_json::to_string_pretty(&m)? + "\n"))?;
-    let md = report::markdown(&v.findings, &v.summary, &v.captures, &v.entries, Some(&m), cov, Some(&l), &config.root, lang);
-    write(&util::join(&[&rep, "report.md"]), &md)?;
-    let rel_cov: Option<Vec<coverage::FileCoverage>> =
-        coverage.as_ref().map(|c| c.iter().map(|f| coverage::FileCoverage { file: util::relative(&config.root, &f.file), ..f.clone() }).collect());
-    // (the snapshot's fingerprint: accept and prune refuse the numbers once the snapshot has changed)
-    let report_json = serde_json::json!({
-        "snapshot": fingerprint(&snap_text),
-        "summary": v.summary,
-        "findings": v.findings,
-        "entries": v.entries,
-        "captures": v.captures,
-        "coverage": rel_cov,
-        "manifest": m,
-    });
-    let mut report_json = report_json;
-    if rel_cov.is_none() {
-        report_json.as_object_mut().unwrap().remove("coverage");
+    if compared_here {
+        // (verify --manifest on the directory of the records it compares with: an artifact, kept as it was signed)
+        println!(
+            "\n{}\n{}",
+            report::markdown(&v.findings, &v.summary, &[], &[], None, None, None, "", lang),
+            lang.pick(
+                &format!("reports not written: {rep} holds the manifest compared with (give --report <dir> to write them)"),
+                &format!("レポートは書いていません: {rep} には比べる manifest があります(書くには --report <dir> を指定してください)")
+            )
+        );
+    } else {
+        write(&util::join(&[&rep, manifest::MANIFEST_FILE]), &(serde_json::to_string_pretty(&m)? + "\n"))?;
+        let md = report::markdown(&v.findings, &v.summary, &v.captures, &v.entries, Some(&m), cov, Some(&l), &config.root, lang);
+        write(&util::join(&[&rep, "report.md"]), &md)?;
+        let rel_cov: Option<Vec<coverage::FileCoverage>> =
+            coverage.as_ref().map(|c| c.iter().map(|f| coverage::FileCoverage { file: util::relative(&config.root, &f.file), ..f.clone() }).collect());
+        // (the snapshot's fingerprint: accept and prune refuse the numbers once the snapshot has changed)
+        let report_json = serde_json::json!({
+            "snapshot": fingerprint(&snap_text),
+            "summary": v.summary,
+            "findings": v.findings,
+            "entries": v.entries,
+            "captures": v.captures,
+            "coverage": rel_cov,
+            "manifest": m,
+        });
+        let mut report_json = report_json;
+        if rel_cov.is_none() {
+            report_json.as_object_mut().unwrap().remove("coverage");
+        }
+        write(&util::join(&[&rep, "report.json"]), &(serde_json::to_string_pretty(&report_json)? + "\n"))?;
+        let comment = report::comment_markdown(&util::basename(&config.root), &config.root, &v.summary, &v.findings, &v.captures, Some(&m), cov, lang);
+        write(&util::join(&[&rep, "comment.md"]), &comment)?;
+        let data = report::html_data(
+            &config.root,
+            &v.summary,
+            &v.findings,
+            &v.captures,
+            &v.entries,
+            Some(&m),
+            cov,
+            &l,
+            &report::iso_time(std::time::SystemTime::now()),
+            lang,
+        );
+        write(&util::join(&[&rep, "report.html"]), &report::render_html(&data))?;
+        println!(
+            "\n{}\nreport: {} (also report.md, report.json)",
+            report::markdown(&v.findings, &v.summary, &[], &[], None, None, None, "", lang),
+            util::join(&[&rep, "report.html"])
+        );
     }
-    write(&util::join(&[&rep, "report.json"]), &(serde_json::to_string_pretty(&report_json)? + "\n"))?;
-    let comment = report::comment_markdown(&util::basename(&config.root), &config.root, &v.summary, &v.findings, &v.captures, Some(&m), cov, lang);
-    write(&util::join(&[&rep, "comment.md"]), &comment)?;
-    let data = report::html_data(
-        &config.root,
-        &v.summary,
-        &v.findings,
-        &v.captures,
-        &v.entries,
-        Some(&m),
-        cov,
-        &l,
-        &report::iso_time(std::time::SystemTime::now()),
-        lang,
-    );
-    write(&util::join(&[&rep, "report.html"]), &report::render_html(&data))?;
-    println!(
-        "\n{}\nreport: {} (also report.md, report.json)",
-        report::markdown(&v.findings, &v.summary, &[], &[], None, None, None, "", lang),
-        util::join(&[&rep, "report.html"])
-    );
+
     // When the coverage is below the minimum, say where (the CI log is often all one has)
     if let Some(cov) = cov {
         if v.findings.iter().any(|f| f.rule == "coverage-below") {
@@ -613,4 +746,14 @@ pub fn run(argv: Vec<String>) -> i32 {
             2
         }
     }
+}
+
+/// Whether a file is in a directory, at any depth (false when either is not there)
+fn inside(file: &str, dir: &str) -> bool {
+    matches!((std::fs::canonicalize(file), std::fs::canonicalize(dir)), (Ok(f), Ok(d)) if f.starts_with(&d) && f != d)
+}
+
+/// Whether two paths name the same file (false when either is not there)
+fn same_file(a: &str, b: &str) -> bool {
+    matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
 }

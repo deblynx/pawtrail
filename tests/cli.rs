@@ -16,6 +16,7 @@ fn good() -> pawtrail::config::Config {
 #[test]
 fn prepare_run_clears_the_earlier_run_and_its_temporary_directory() {
     let out = TempDir::new("pawtrail-out-");
+    std::fs::write(out.path(OUT_MARK), "").unwrap();
     std::fs::write(out.path("report.md"), "x").unwrap();
     let first = prepare_run(run_paths(&out.0), &good()).unwrap();
     assert!(!std::path::Path::new(&out.path("report.md")).exists(), "the earlier records are removed");
@@ -42,6 +43,13 @@ fn prepare_run_refuses_to_clear_a_directory_that_is_not_its_output() {
     let e = prepare_run(run_paths(&out.0), &good()).err().expect("refused").to_string();
     assert!(e.contains(OUT_MARK), "{e}");
     assert!(std::path::Path::new(&out.path("notes.txt")).is_file());
+    // Names like pawtrail's prove nothing: another tool's coverage directory stays, without the mark
+    let other = TempDir::new("pawtrail-out-");
+    std::fs::create_dir(other.path("coverage")).unwrap();
+    std::fs::write(other.path("coverage/demo.txt"), "keep").unwrap();
+    std::fs::write(other.path("report.md"), "keep").unwrap();
+    assert!(prepare_run(run_paths(&other.0), &good()).is_err());
+    assert!(std::path::Path::new(&other.path("coverage/demo.txt")).is_file() && std::path::Path::new(&other.path("report.md")).is_file());
     // The audited directory and one around it, both marked as pawtrail's output, so that only the check of where they are
     // refuses them. Throwaway copies, not the repository nor `/`: a mutant that drops the checks would remove what it is
     // given (mutation testing runs such mutants; `/` is checked without removing anything, in
@@ -106,6 +114,7 @@ fn the_earlier_temporary_directory_must_really_be_one() {
     assert_eq!(util::realpath(&sneaky), Some(victim.path("pawtrail-tmp-x")), "the path exists");
     assert_eq!(pawtrail::run::earlier_tmp(&sneaky), None);
     let out = TempDir::new("pawtrail-out-");
+    std::fs::write(out.path(OUT_MARK), "").unwrap();
     std::fs::write(out.path("tmpdir"), &sneaky).unwrap();
     let next = prepare_run(run_paths(&out.0), &good()).unwrap();
     assert!(std::path::Path::new(&victim.path("pawtrail-tmp-x")).is_dir(), "not removed");
@@ -217,8 +226,10 @@ fn verify_writes_the_reports() {
     let root = format!("{}/tests/fixtures/good", common::root());
     let out = TempDir::new("pawtrail-out-");
     std::fs::create_dir(out.path("hook")).unwrap();
+    std::fs::write(out.path(OUT_MARK), "").unwrap();
     std::fs::write(out.path("exit-code"), "0").unwrap();
     std::fs::write(out.path("strace.log"), "1  execve(\"/usr/bin/node\", [\"node\", \"t.mts\"], 0x0 /* 3 vars */) = 0\n").unwrap();
+    common::seal(&out.0);
     let reports = out.path("reports");
     let r = Command::new(env!("CARGO_BIN_EXE_pawtrail"))
         .env_remove("PAWTRAIL_LANG")
@@ -241,8 +252,10 @@ fn verify_writes_the_manifest_of_the_run() {
     let root = format!("{}/tests/fixtures/good", common::root());
     let out = TempDir::new("pawtrail-out-");
     std::fs::create_dir(out.path("hook")).unwrap();
+    std::fs::write(out.path(OUT_MARK), "").unwrap();
     std::fs::write(out.path("exit-code"), "0").unwrap();
     std::fs::write(out.path("strace.log"), "1  execve(\"/usr/bin/node\", [\"node\", \"t.mts\"], 0x0 /* 3 vars */) = 0\n").unwrap();
+    common::seal(&out.0);
     let verify = || {
         let (code, text) = pawtrail(&["verify", &root, "--out", &out.0]);
         assert_eq!(code, Some(0), "{text}");
@@ -250,16 +263,16 @@ fn verify_writes_the_manifest_of_the_run() {
         m
     };
     let m = verify();
-    assert_eq!(m.format, 1);
+    assert_eq!(m.format, 2);
     assert_eq!(m.pawtrail.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(m.pawtrail.sha256, sha256_file(env!("CARGO_BIN_EXE_pawtrail")));
     assert_eq!(m.records.files.get("strace.log"), sha256_file(&out.path("strace.log")).as_ref());
-    assert_eq!(m.records.files.keys().collect::<Vec<_>>(), ["exit-code", "strace.log"]);
+    assert_eq!(m.records.files.keys().collect::<Vec<_>>(), ["exit-code", "run.json", "strace.log"]);
     let inputs: Vec<&String> = m.inputs.files.files.keys().collect();
     assert_eq!(inputs, ["pawtrail.json", "pawtrail.snap", "src/app.mts", "test/check.mts"]);
     assert_eq!(m.inputs.files.files["src/app.mts"], sha256_file(&format!("{root}/src/app.mts")).unwrap());
     assert_eq!(m.inputs.command, ["node", "--test", "test/check.mts"]);
-    assert!(m.run.is_none() && m.trust.self_check.is_none(), "records made by hand");
+    assert!(m.run.as_ref().is_some_and(|r| r.root.is_none() && r.records.is_some()) && m.trust.self_check.is_none(), "records made by hand");
     assert!(m.result.passed && m.result.lines.contains(&"passed true".to_string()), "{:?}", m.result);
     // the same from the same records; in report.json too
     let again = verify();
@@ -298,6 +311,7 @@ fn verify_writes_the_manifest_of_the_run() {
     assert!(code == Some(2) && text.contains("--manifest needs a file"), "{text}");
     // another record, another digest of the records (the result is the same)
     std::fs::write(out.path("hook/x.jsonl"), "").unwrap();
+    common::seal(&out.0);
     let other = verify();
     assert_ne!(other.records.digest, m.records.digest);
     assert_eq!(other.result.digest, m.result.digest);
@@ -314,16 +328,26 @@ fn verify_writes_the_manifest_of_the_run() {
 fn a_manifest_from_elsewhere_checks_the_inputs_here() {
     let root = format!("{}/tests/fixtures/good", common::root());
     let out = TempDir::new("pawtrail-out-");
+    std::fs::write(out.path(OUT_MARK), "").unwrap();
     std::fs::write(out.path("exit-code"), "0").unwrap();
     std::fs::write(out.path("strace.log"), "1  execve(\"/usr/bin/node\", [\"node\", \"t.mts\"], 0x0 /* 3 vars */) = 0\n").unwrap();
+    common::seal(&out.0);
+    // the manifest of these records, as the machine that made them wrote it (with its run.json)
+    assert_eq!(pawtrail(&["verify", &root, "--out", &out.0]).0, Some(0));
     std::fs::write(
         out.path("run.json"),
         r#"{"root": "/home/runner/work/x/x", "pawtrail": {"version": "0.1.0", "hook": "h"}, "environment": {}, "programs": []}"#,
     )
     .unwrap();
-    assert_eq!(pawtrail(&["verify", &root, "--out", &out.0]).0, Some(0));
     let saved = out.path("expected.json");
-    std::fs::copy(out.path("manifest.json"), &saved).unwrap();
+    let mut m: Value = serde_json::from_str(&std::fs::read_to_string(out.path("manifest.json")).unwrap()).unwrap();
+    m["records"]["files"]["run.json"] = pawtrail::manifest::sha256_file(&out.path("run.json")).unwrap().into();
+    m["run"] = serde_json::from_str(&std::fs::read_to_string(out.path("run.json")).unwrap()).unwrap();
+    std::fs::write(&saved, m.to_string()).unwrap();
+    // judged again here, they would name the files of the other machine: refused, saying why and what to do instead
+    let (code, text) = pawtrail(&["verify", &root, "--out", &out.0]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("the records were made in /home/runner/work/x/x") && text.contains("verify --manifest"), "{text}");
     let (code, text) = pawtrail(&["verify", &root, "--out", &out.0, "--manifest", &saved]);
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("records   same") && text.contains("inputs    same"), "{text}");
@@ -356,8 +380,10 @@ fn a_manifest_of_other_inputs_is_not_reproduced() {
         std::fs::copy(format!("{fixture}/{f}"), project.path(f)).unwrap();
     }
     let out = TempDir::new("pawtrail-out-");
+    std::fs::write(out.path(OUT_MARK), "").unwrap();
     std::fs::write(out.path("exit-code"), "0").unwrap();
     std::fs::write(out.path("strace.log"), "1  execve(\"/usr/bin/node\", [\"node\", \"t.mts\"], 0x0 /* 3 vars */) = 0\n").unwrap();
+    common::seal(&out.0);
     assert_eq!(pawtrail(&["verify", &project.0, "--out", &out.0]).0, Some(0));
     let saved = out.path("expected.json");
     std::fs::copy(out.path("manifest.json"), &saved).unwrap();
@@ -375,8 +401,10 @@ fn the_language_is_chosen_with_lang_or_pawtrail_lang() {
     let root = format!("{}/tests/fixtures/good", common::root());
     let out = TempDir::new("pawtrail-out-");
     std::fs::create_dir(out.path("hook")).unwrap();
+    std::fs::write(out.path(OUT_MARK), "").unwrap();
     std::fs::write(out.path("exit-code"), "0").unwrap();
     std::fs::write(out.path("strace.log"), "1  execve(\"/usr/bin/node\", [\"node\", \"t.mts\"], 0x0 /* 3 vars */) = 0\n").unwrap();
+    common::seal(&out.0);
     let verify = |args: &[&str], env: Option<&str>| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_pawtrail"));
         c.env_remove("PAWTRAIL_LANG").args(["verify", &root, "--out", &out.0]).args(args);
@@ -431,13 +459,38 @@ fn coverage_files_that_measure_no_source_are_missing_coverage() {
         for (i, f) in files.iter().enumerate() {
             std::fs::write(out.path(&format!("coverage/coverage-{i}.json")), f).unwrap();
         }
+        std::fs::write(out.path(OUT_MARK), "").unwrap();
         std::fs::write(out.path("exit-code"), "0").unwrap();
         std::fs::write(out.path("strace.log"), "1  execve(\"/usr/bin/true\", [\"true\"], 0x0 /* 3 vars */) = 0\n").unwrap();
+        common::seal(&out.0);
         let r = Command::new(env!("CARGO_BIN_EXE_pawtrail")).env_remove("PAWTRAIL_LANG").args(["verify", &project.0, "--out", &out.0]).output().unwrap();
         let text = String::from_utf8_lossy(&r.stdout).into_owned();
         assert_eq!(text.contains("Coverage has floors but could not be measured"), missing, "{files:?}: {text}");
         assert_eq!(r.status.code(), Some(if missing { 1 } else { 0 }), "{files:?}: {text}");
     }
+}
+
+/// verify before any run: no records to verify, so nothing is written (a directory pawtrail made without its mark would
+/// be refused by the next run), and the next run goes ahead
+#[test]
+fn verify_before_any_run_writes_nothing() {
+    let root = format!("{}/tests/fixtures/good", common::root());
+    let base = TempDir::new("pawtrail-out-");
+    let out = base.path("fresh");
+    for lang in ["en", "ja"] {
+        let r = Command::new(env!("CARGO_BIN_EXE_pawtrail")).args(["verify", &root, "--out", &out, "--lang", lang]).output().unwrap();
+        let text = String::from_utf8_lossy(&r.stderr).into_owned();
+        assert_eq!(r.status.code(), Some(2), "{text}");
+        assert!(text.contains(if lang == "en" { "no records of a run" } else { "実行の記録がありません" }), "{text}");
+        assert!(text.contains("pawtrail run"), "{text}");
+        assert!(!util::exists(&out), "{lang}: verify made {out}");
+    }
+    // an empty directory stays empty, and run may still use it
+    std::fs::create_dir(&out).unwrap();
+    let r = Command::new(env!("CARGO_BIN_EXE_pawtrail")).args(["verify", &root, "--out", &out]).output().unwrap();
+    assert_eq!(r.status.code(), Some(2));
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+    prepare_run(run_paths(&out), &good()).unwrap();
 }
 
 /// No records, no pass: verify without the strace log or the exit code fails
@@ -448,6 +501,7 @@ fn verify_fails_without_the_records() {
         [(None, None), (Some("0"), None), (None, Some("1  execve(\"/usr/bin/node\", [\"node\"], 0x0 /* 3 vars */) = 0\n")), (Some("0"), Some(""))]
     {
         let out = TempDir::new("pawtrail-out-");
+        std::fs::write(out.path(OUT_MARK), "").unwrap();
         if let Some(c) = exit {
             std::fs::write(out.path("exit-code"), c).unwrap();
         }
@@ -587,6 +641,134 @@ fn the_command_line_and_its_exit_codes() {
 /// The loop of a snapshot, on records made by hand: verify finds a new operation and numbers it; review lists it; accept
 /// adds it (checking --as against the targets seen) and verifies again; numbers from before a change of the snapshot are
 /// refused; prune removes an unused entry; snapshot import carries the annotations' reasons to the entries
+/// accept and prune change pawtrail.snap only when the records of the run are there and whole, so that the verify after
+/// the change can be made: a report downloaded without its records, a missing or broken strace log or exit code, or a
+/// wrong argument leaves the snapshot as it was (and the same report can be used again)
+#[test]
+fn accept_and_prune_change_nothing_without_whole_records() {
+    let project = TempDir::new("pawtrail-snap-");
+    std::fs::create_dir(project.path("src")).unwrap();
+    std::fs::write(
+        project.path("src/a.mts"),
+        "import fs from 'node:fs';\n\nexport function save(dir: string): void {\n  fs.writeFileSync(dir + '/a.txt', 'x');\n}\n",
+    )
+    .unwrap();
+    std::fs::write(project.path("pawtrail.json"), r#"{ "sources": ["src"], "tests": ["test"], "command": ["true"] }"#).unwrap();
+    let out = TempDir::new("pawtrail-out-");
+    let rep = TempDir::new("pawtrail-out-");
+    let tmp = pawtrail::verify::canon(&run_paths(&out.0).tmp);
+    let record = serde_json::json!({
+        "seq": 1, "pid": 1, "kind": "fs.write", "op": "writeFile", "target": format!("{tmp}/out/a.txt"), "test": "saves",
+        "stack": format!("    at save (file://{}:4:6)", project.path("src/a.mts")),
+    });
+    let records = |exit: Option<&str>, strace: bool, mark: bool| {
+        for f in [OUT_MARK, "exit-code", "strace.log"] {
+            let _ = std::fs::remove_file(out.path(f));
+        }
+        std::fs::create_dir_all(out.path("hook")).unwrap();
+        std::fs::write(out.path("hook/1.jsonl"), format!("{}\n{record}\n", serde_json::json!({ "seq": 0, "pid": 1, "kind": "start" }))).unwrap();
+        if mark {
+            std::fs::write(out.path(OUT_MARK), "").unwrap();
+        }
+        if let Some(c) = exit {
+            std::fs::write(out.path("exit-code"), c).unwrap();
+        }
+        if strace {
+            std::fs::write(out.path("strace.log"), "1  execve(\"/usr/bin/node\", [\"node\", \"t.mts\"], 0x0 /* 3 vars */) = 0\n").unwrap();
+        }
+        common::seal(&out.0);
+    };
+    let cmd = |args: &[&str]| {
+        let mut all = args.to_vec();
+        all.extend([project.0.as_str(), "--out", out.0.as_str(), "--report", rep.0.as_str()]);
+        pawtrail(&all)
+    };
+    let snap = || std::fs::read_to_string(project.path("pawtrail.snap")).unwrap_or_default();
+    records(Some("0"), true, true);
+    assert_eq!(cmd(&["verify"]).0, Some(1));
+    let report = std::fs::read_to_string(rep.path("report.json")).unwrap();
+    for (what, exit, strace, mark, args) in [
+        ("only the reports (downloaded)", None, false, false, vec!["accept", "--all"]),
+        ("no strace log", Some("0"), false, true, vec!["accept", "--all"]),
+        ("no exit code", None, true, true, vec!["accept", "1"]),
+        ("an exit code that is not a number", Some("x"), true, true, vec!["accept", "1"]),
+        ("a number that is not a new operation", Some("0"), true, true, vec!["accept", "2"]),
+        ("numbers and --all", Some("0"), true, true, vec!["accept", "1", "--all"]),
+    ] {
+        records(exit, strace, mark);
+        let (code, text) = cmd(&args);
+        assert_eq!(code, Some(2), "{what}: {text}");
+        assert!(!text.contains("added to pawtrail.snap"), "{what}: {text}");
+        assert_eq!(snap(), "", "{what}: pawtrail.snap changed");
+        assert_eq!(std::fs::read_to_string(rep.path("report.json")).unwrap(), report, "{what}: the report changed");
+    }
+    // records that are there but broken: the JS hook's log cut short, or the recording self-check's strace log empty
+    let broken_hook = || {
+        let log = out.path("hook/1.jsonl");
+        std::fs::write(&log, std::fs::read_to_string(&log).unwrap() + "{\"seq\": 2, \"pid\":").unwrap();
+    };
+    let empty_probe = || {
+        std::fs::create_dir_all(out.path("probe")).unwrap();
+        std::fs::write(out.path("probe/strace.log"), "").unwrap();
+    };
+    // (after the last verify, the records are not those it judged; verified again, they are judged broken)
+    for (what, broken, changed, judged) in [
+        ("a JS hook log cut short", &broken_hook as &dyn Fn(), "hook/1.jsonl: changed", "hook/1.jsonl: EOF while parsing"),
+        ("an empty self-check log", &empty_probe, "probe/strace.log: added", "self-check did not see"),
+    ] {
+        records(Some("0"), true, true);
+        broken();
+        let (code, text) = cmd(&["accept", "--all"]);
+        assert_eq!(code, Some(2), "{what}: {text}");
+        assert!(text.contains("pawtrail.snap not changed: the records changed since the last verify") && text.contains(changed), "{what}: {text}");
+        assert_eq!(snap(), "", "{what}: pawtrail.snap changed");
+        assert_eq!(std::fs::read_to_string(rep.path("report.json")).unwrap(), report, "{what}: the report changed");
+        let (_, text) = cmd(&["verify"]);
+        assert!(text.contains(judged), "{what}: {text}");
+        let judged_report = std::fs::read_to_string(rep.path("report.json")).unwrap();
+        let (code, text) = cmd(&["accept", "--all"]);
+        assert_eq!(code, Some(2), "{what}: {text}");
+        // (a hook log that cannot be read stops verify before it writes a report: the last one is of other records)
+        assert!(text.contains("pawtrail.snap not changed: the records") && (text.contains(judged) || text.contains(changed)), "{what}: {text}");
+        assert_eq!(snap(), "", "{what}: pawtrail.snap changed");
+        assert_eq!(std::fs::read_to_string(rep.path("report.json")).unwrap(), judged_report, "{what}: the report changed");
+        let _ = std::fs::remove_dir_all(out.path("probe"));
+        records(Some("0"), true, true);
+        assert_eq!(cmd(&["verify"]).0, Some(1));
+    }
+    records(Some("0"), false, true);
+    let (_, text) = cmd(&["accept", "1"]);
+    assert!(text.contains("pawtrail.snap not changed: the records changed since the last verify") && text.contains("strace.log: missing"), "{text}");
+    // with whole records, verified; a failure that remains (the tests failed) gives 1
+    records(Some("1"), true, true);
+    assert_eq!(cmd(&["verify"]).0, Some(1));
+    let (code, text) = cmd(&["accept", "1"]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("accept: 1 entry added to pawtrail.snap") && text.contains("The test command failed (exit code 1)"), "{text}");
+    assert!(snap().contains("src/a.mts#save"), "{}", snap());
+    // prune: the same, for an entry no operation uses
+    let with_unused = snap() + "{\"site\":\"src/a.mts#save\",\"kind\":\"exec\",\"target\":\"git\"}\n";
+    std::fs::write(project.path("pawtrail.snap"), &with_unused).unwrap();
+    records(Some("0"), true, true);
+    assert_eq!(cmd(&["verify"]).0, Some(0));
+    for (exit, strace, mark) in [(None, false, false), (Some("0"), false, true), (None, true, true)] {
+        records(exit, strace, mark);
+        assert_eq!(cmd(&["prune", "--all"]).0, Some(2));
+        assert_eq!(snap(), with_unused);
+    }
+    for broken in [&broken_hook as &dyn Fn(), &empty_probe] {
+        records(Some("0"), true, true);
+        broken();
+        assert_eq!(cmd(&["prune", "--all"]).0, Some(2));
+        assert_eq!(snap(), with_unused);
+        let _ = std::fs::remove_dir_all(out.path("probe"));
+    }
+    records(Some("0"), true, true);
+    let (code, text) = cmd(&["prune", "--all"]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(!snap().contains("git"), "{}", snap());
+}
+
 #[test]
 fn the_snapshot_is_reviewed_and_changed_on_the_command_line() {
     let project = TempDir::new("pawtrail-snap-");
@@ -596,6 +778,7 @@ fn the_snapshot_is_reviewed_and_changed_on_the_command_line() {
     std::fs::write(project.path("pawtrail.json"), r#"{ "sources": ["src"], "tests": ["test"], "command": ["true"] }"#).unwrap();
     let out = TempDir::new("pawtrail-out-");
     std::fs::create_dir(out.path("hook")).unwrap();
+    std::fs::write(out.path(OUT_MARK), "").unwrap();
     std::fs::write(out.path("exit-code"), "0").unwrap();
     std::fs::write(out.path("strace.log"), "1  execve(\"/usr/bin/node\", [\"node\", \"t.mts\"], 0x0 /* 3 vars */) = 0\n").unwrap();
     let tmp = pawtrail::verify::canon(&run_paths(&out.0).tmp);
@@ -604,6 +787,7 @@ fn the_snapshot_is_reviewed_and_changed_on_the_command_line() {
         "stack": format!("    at save (file://{}:5:6)", project.path("src/a.mts")),
     });
     std::fs::write(out.path("hook/1.jsonl"), format!("{}\n{record}\n", serde_json::json!({ "seq": 0, "pid": 1, "kind": "start" }))).unwrap();
+    common::seal(&out.0);
     let cmd = |args: &[&str]| {
         let mut all = args.to_vec();
         all.extend([project.0.as_str(), "--out", out.0.as_str()]);
@@ -676,8 +860,10 @@ fn coverage_below_the_floor_says_where() {
     let out = TempDir::new("pawtrail-out-");
     std::fs::create_dir(out.path("coverage")).unwrap();
     std::fs::write(out.path("coverage/coverage-0.json"), measured).unwrap();
+    std::fs::write(out.path(OUT_MARK), "").unwrap();
     std::fs::write(out.path("exit-code"), "0").unwrap();
     std::fs::write(out.path("strace.log"), "1  execve(\"/usr/bin/true\", [\"true\"], 0x0 /* 3 vars */) = 0\n").unwrap();
+    common::seal(&out.0);
     let (code, text) = pawtrail(&["verify", &project.0, "--out", &out.0]);
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("Coverage below the floor (lines "), "{text}");
@@ -824,9 +1010,175 @@ fn a_javascript_tool_probes_node_and_coverage_needs_node_coverage() {
     for e in std::fs::read_dir(out.path("coverage")).unwrap() {
         std::fs::remove_file(e.unwrap().path()).unwrap();
     }
+    // (as records of a run that wrote no coverage)
+    common::seal(&out.0);
     let (code, text) = pawtrail(&["verify", &root, "--out", &out.0]);
     assert_eq!(code, Some(0), "{text}");
     assert!(report(&out).get("coverage").is_none_or(|c| c.is_null()), "{}", report(&out)["coverage"]);
+}
+
+/// The records of a run moved elsewhere, as CI's artifact has them (no mark, no tmpdir): verify judges them by the paths
+/// of the run (run.json), so the run's own writes (V8 coverage, the hook's records) stay pawtrail's and the result is the
+/// same; run does not take the directory for its own
+#[test]
+fn records_moved_elsewhere_are_judged_as_where_they_were_made() {
+    if !common::sandbox_usable() {
+        return;
+    }
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            let name = e.file_name();
+            if name == OUT_MARK || name == "tmpdir" {
+                continue;
+            }
+            if e.file_type().unwrap().is_dir() {
+                copy(&e.path(), &to.join(&name));
+            } else {
+                std::fs::copy(e.path(), to.join(&name)).unwrap();
+            }
+        }
+    }
+    let root = format!("{}/tests/fixtures/good", common::root());
+    let out = TempDir::new("pawtrail-made-");
+    let (code, text) = pawtrail(&["run", &root, "--out", &out.0]);
+    if let Ok(t) = std::fs::read_to_string(out.path("tmpdir")) {
+        if t.contains("pawtrail-tmp-") {
+            let _ = std::fs::remove_dir_all(t.trim());
+        }
+    }
+    assert_eq!(code, Some(0), "{text}");
+    let moved = TempDir::new("pawtrail-moved-");
+    copy(std::path::Path::new(&out.0), std::path::Path::new(&moved.path("artifact")));
+    let artifact = moved.path("artifact");
+    let (code, text) = pawtrail(&["verify", &root, "--out", &artifact]);
+    assert_eq!(code, Some(0), "{text}");
+    let digest = |dir: &str| -> Value {
+        let m: Value = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
+        m["result"].clone()
+    };
+    assert_eq!(digest(&artifact), digest(&out.0));
+    let (code, text) = pawtrail(&["verify", &root, "--out", &artifact, "--manifest", &out.path("manifest.json")]);
+    assert_eq!(code, Some(0), "{text}");
+    // not run's directory: run refuses to clear it
+    let (code, text) = pawtrail(&["run", &root, "--out", &artifact]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("not pawtrail's output directory") && util::exists(&format!("{artifact}/strace.log")), "{text}");
+}
+
+/// Records that are no longer those the run left (a strace log cut short, a JS hook log or the self-check's records
+/// lost) are judged broken: what they lost is not judged, and could hide what the tests did (here, the denied writes and
+/// connection of the bad fixture). accept and prune change nothing then. And verify --manifest on the directory of the
+/// manifest it compares with leaves that manifest as it was, so a second comparison does not compare the result with itself
+#[test]
+fn records_changed_after_the_run_are_judged_broken() {
+    if !common::sandbox_usable() {
+        return;
+    }
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_dir() {
+                copy(&e.path(), &to.join(e.file_name()));
+            } else {
+                std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+            }
+        }
+    }
+    let project = TempDir::new("pawtrail-bad-");
+    copy(std::path::Path::new(&format!("{}/tests/fixtures/bad", common::root())), std::path::Path::new(&project.0));
+    let snap = || std::fs::read_to_string(project.path("pawtrail.snap")).unwrap();
+    let before = snap();
+    let out = TempDir::new("pawtrail-out-");
+    let (code, text) = pawtrail(&["run", &project.0, "--out", &out.0]);
+    if let Ok(t) = std::fs::read_to_string(out.path("tmpdir")) {
+        if t.contains("pawtrail-tmp-") {
+            let _ = std::fs::remove_dir_all(t.trim());
+        }
+    }
+    assert_eq!(code, Some(1), "{text}");
+    let whole = TempDir::new("pawtrail-whole-");
+    for d in ["hook", "probe"] {
+        copy(std::path::Path::new(&out.path(d)), std::path::Path::new(&whole.path(d)));
+    }
+    for f in ["strace.log", "run.json"] {
+        std::fs::copy(out.path(f), whole.path(f)).unwrap();
+    }
+    let restore = || {
+        let _ = std::fs::remove_dir_all(out.path("probe"));
+        copy(std::path::Path::new(&whole.0), std::path::Path::new(&out.0));
+    };
+    let hook_log = std::fs::read_dir(out.path("hook")).unwrap().map(|e| e.unwrap().path()).find(|f| f.extension().is_some_and(|x| x == "jsonl")).unwrap();
+    let cut_strace = || {
+        let log = std::fs::read_to_string(out.path("strace.log")).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        std::fs::write(out.path("strace.log"), lines[..lines.len() / 2].join("\n") + "\n").unwrap();
+    };
+    let lose_hook_log = || std::fs::remove_file(&hook_log).unwrap();
+    let lose_probe = || std::fs::remove_dir_all(out.path("probe")).unwrap();
+    // (run.json lost or cut short too: nothing then says what the run left, which is broken as well)
+    let lose_run_json = || {
+        cut_strace();
+        std::fs::remove_file(out.path("run.json")).unwrap();
+    };
+    let cut_run_json = || {
+        cut_strace();
+        let t = std::fs::read_to_string(out.path("run.json")).unwrap();
+        std::fs::write(out.path("run.json"), &t[..t.len() / 2]).unwrap();
+    };
+    for (what, broken, wanted) in [
+        ("a strace log cut short", &cut_strace as &dyn Fn(), "strace.log: changed"),
+        ("a JS hook log lost", &lose_hook_log, ": missing"),
+        ("the self-check's records lost", &lose_probe, "probe/strace.log: missing"),
+        ("a strace log cut short and run.json lost", &lose_run_json, "run.json: missing"),
+        ("a strace log cut short and run.json cut short", &cut_run_json, "run.json: broken"),
+    ] {
+        restore();
+        broken();
+        let (code, text) = pawtrail(&["verify", &project.0, "--out", &out.0]);
+        assert_eq!(code, Some(1), "{what}: {text}");
+        assert!(text.contains("No or broken records of the run") && text.contains(wanted), "{what}: {text}");
+        for args in [["accept", "--all"], ["prune", "--all"]] {
+            let (code, text) = pawtrail(&[args[0], args[1], &project.0, "--out", &out.0]);
+            assert_eq!(code, Some(2), "{what}, {args:?}: {text}");
+            assert_eq!(snap(), before, "{what}, {args:?}: pawtrail.snap changed");
+        }
+    }
+    restore();
+    let (code, text) = pawtrail(&["verify", &project.0, "--out", &out.0]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(!text.contains("records-missing") && !text.contains("not those the run left"), "{text}");
+    // verify --manifest on the manifest's own directory: compared, the manifest and the reports left as they are
+    let manifest = out.path("manifest.json");
+    let signed = std::fs::read_to_string(&manifest).unwrap();
+    let report = std::fs::read_to_string(out.path("report.json")).unwrap();
+    let (code, text) = pawtrail(&["verify", &project.0, "--out", &out.0, "--manifest", &manifest]);
+    assert_eq!(code, Some(0), "{text}");
+    cut_strace();
+    for _ in 0..2 {
+        let (code, text) = pawtrail(&["verify", &project.0, "--out", &out.0, "--manifest", &manifest]);
+        assert_eq!(code, Some(1), "{text}");
+        assert!(text.contains("reports not written") && text.contains("result    DIFFERS"), "{text}");
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), signed);
+        assert_eq!(std::fs::read_to_string(out.path("report.json")).unwrap(), report);
+    }
+    // with --report elsewhere, the reports are written there
+    let rep = TempDir::new("pawtrail-out-");
+    let (code, text) = pawtrail(&["verify", &project.0, "--out", &out.0, "--manifest", &manifest, "--report", &rep.0]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(util::exists(&rep.path("manifest.json")) && std::fs::read_to_string(&manifest).unwrap() == signed, "{text}");
+    // run would write its own manifest over it, or clear the directory that holds it (with the reports elsewhere): refused
+    // before anything is cleared
+    for args in [vec![], vec!["--report", rep.0.as_str()]] {
+        let mut all = vec!["run", project.0.as_str(), "--out", out.0.as_str(), "--manifest", manifest.as_str()];
+        all.extend(args.iter().copied());
+        let (code, text) = pawtrail(&all);
+        assert_eq!(code, Some(2), "{args:?}: {text}");
+        assert!(text.contains("the run would delete it or write its own over it: move it out of"), "{args:?}: {text}");
+        assert!(util::exists(&out.path("strace.log")) && std::fs::read_to_string(&manifest).unwrap() == signed, "{args:?}: {text}");
+    }
 }
 
 /// The home and the temporary directory come from HOME and TMPDIR (a trailing slash aside): run refuses to clear them

@@ -21,7 +21,7 @@ use std::io::Read;
 pub const RUN_FILE: &str = "run.json";
 pub const MANIFEST_FILE: &str = "manifest.json";
 /// The version of the manifest's format
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 
 pub fn sha256_bytes(b: &[u8]) -> String {
     format!("{:x}", Sha256::digest(b))
@@ -106,9 +106,19 @@ pub struct RunFacts {
     /// judged again only there
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<String>,
+    /// The output directory and the temporary directory of the run: its records name the files there, wherever the
+    /// records are moved to (an artifact downloaded elsewhere)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmp: Option<String>,
     pub pawtrail: Pawtrail,
     pub environment: BTreeMap<String, String>,
     pub programs: Vec<Program>,
+    /// The records as the run left them, by their hashes (`run.json` aside): a later verify judges them only while they
+    /// are still these (a log cut short, or a file lost, would hide what the tests did)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub records: Option<Files>,
 }
 
 /// The programs the tests ran: the test command itself (the first process outside the sandbox's own), and every execve
@@ -163,7 +173,11 @@ impl Files {
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Inputs {
+    /// The test command with its secrets masked, as everywhere in the reports (for people to read)
     pub command: Vec<String>,
+    /// The SHA-256 of the command as configured (its JSON array, unmasked): what the comparison uses
+    #[serde(default)]
+    pub command_sha256: String,
     #[serde(flatten)]
     pub files: Files,
 }
@@ -259,7 +273,8 @@ pub fn inputs(root: &str, command: &[String], lint: &LintResult, tests: &[String
     for t in tests {
         files_under(&util::resolve(&[root, t]), root, &mut files);
     }
-    Inputs { command: command.to_vec(), files: Files::of(files) }
+    let command_sha256 = sha256_bytes(&serde_json::to_vec(command).unwrap_or_default());
+    Inputs { command: util::redact_argv(command), command_sha256, files: Files::of(files) }
 }
 
 /// The records of a run in its output directory: what strace, the hook, V8, the self-check and run wrote
@@ -274,6 +289,25 @@ pub fn records(out: &str) -> Files {
         files_under(&util::join(&[out, d]), out, &mut files);
     }
     Files::of(files)
+}
+
+/// The records the run made, by their hashes: [`records`] without `run.json`, which keeps them
+pub fn records_of_run(out: &str) -> Files {
+    let mut files = records(out).files;
+    files.remove(RUN_FILE);
+    Files::of(files)
+}
+
+/// How the records differ from what they were, one `file: what` each (empty when they are the same)
+pub fn records_changed(was: &Files, now: &Files) -> Vec<String> {
+    diff_files(&was.files, &now.files)
+        .into_iter()
+        .map(|(f, a, b)| match (a, b) {
+            (Some(_), None) => format!("{f}: missing"),
+            (None, _) => format!("{f}: added"),
+            _ => format!("{f}: changed"),
+        })
+        .collect()
 }
 
 /// One finding, by what does not vary from run to run
@@ -357,7 +391,8 @@ pub fn read(path: &str) -> anyhow::Result<Manifest> {
     let text = std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
     let m: Manifest = serde_json::from_str(&text).map_err(|e| anyhow::anyhow!("{path}: not a manifest of pawtrail: {e}"))?;
     if m.format != FORMAT {
-        anyhow::bail!("{path}: manifest format {} (this pawtrail reads format {FORMAT})", m.format);
+        // (format 1 had the test command as configured, secrets included, and no hash of it: nothing to compare with)
+        anyhow::bail!("{path}: manifest format {} (this pawtrail reads format {FORMAT}: make the manifest again with it)", m.format);
     }
     Ok(m)
 }
@@ -414,9 +449,11 @@ pub fn compare(expected: &Manifest, now: &Manifest, mode: Mode, lang: crate::lan
         files(l.pick("records", "記録"), &expected.records, &now.records, true, &mut out, &mut ok);
     }
     files(l.pick("inputs", "入力"), &expected.inputs.files, &now.inputs.files, true, &mut out, &mut ok);
-    if expected.inputs.command != now.inputs.command {
+    if expected.inputs.command_sha256 != now.inputs.command_sha256 || expected.inputs.command != now.inputs.command {
         ok = false;
-        out.push(format!("  {} {differs}  {:?} → {:?}", pad(l.pick("command", "コマンド"), 9), expected.inputs.command, now.inputs.command));
+        // (masked again: a manifest from elsewhere may hold what this pawtrail would mask)
+        let (ce, cn) = (util::redact_argv(&expected.inputs.command), util::redact_argv(&now.inputs.command));
+        out.push(format!("  {} {differs}  {ce:?} → {cn:?}", pad(l.pick("command", "コマンド"), 9)));
     }
     // (who judged: a reason the result may differ, not a failure by itself)
     let (pe, pn) = (expected.pawtrail.describe(), now.pawtrail.describe());
@@ -508,6 +545,15 @@ mod tests {
         assert_eq!(digest(&files), sha256_bytes(b"a 1\nb 2\n"));
         assert_eq!(sha256_file("/no/such/file"), None);
         assert_eq!(short("0123456789"), "01234567…");
+    }
+
+    #[test]
+    fn how_the_records_changed() {
+        let files = |l: &[(&str, &str)]| Files::of(l.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect());
+        let was = files(&[("strace.log", "1"), ("hook/a.jsonl", "2"), ("probe/strace.log", "3")]);
+        assert!(records_changed(&was, &was).is_empty());
+        let now = files(&[("strace.log", "9"), ("probe/strace.log", "3"), ("hook/b.jsonl", "4")]);
+        assert_eq!(records_changed(&was, &now), ["hook/a.jsonl: missing", "hook/b.jsonl: added", "strace.log: changed"]);
     }
 
     #[test]

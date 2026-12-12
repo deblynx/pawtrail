@@ -19,10 +19,6 @@ const HOOK_SOURCE: &str = include_str!("../assets/hook.mjs");
 /// The file that marks a directory as pawtrail's output, so that run clears only such a directory
 pub const OUT_MARK: &str = ".pawtrail-out";
 
-/// What an output directory of earlier versions (without the mark) may hold
-const OUT_FILES: [&str; 12] =
-    ["hook", "coverage", "strace.log", "tmpdir", "exit-code", "report.md", "report.json", "report.html", "comment.md", "probe", "run.json", "manifest.json"];
-
 pub struct RunPaths {
     pub out: String,
     pub tmp: String,
@@ -39,6 +35,19 @@ pub fn run_paths(out: &str) -> RunPaths {
     let f = util::join(&[out, "tmpdir"]);
     let tmp = std::fs::read_to_string(&f).map(|s| util::js_trim(&s).to_string()).unwrap_or_else(|_| util::join(&[&util::tmp_dir(), "pawtrail-tmp"]));
     RunPaths { out: out.into(), tmp, hook: util::join(&[out, "hook"]), strace: util::join(&[out, "strace.log"]), coverage: util::join(&[out, "coverage"]) }
+}
+
+/// The paths a run had, for judging its records: its output directory and temporary directory as run.json keeps them (the
+/// records name their files by these), else those of `p`. The records are read from `p`, wherever they are now
+pub fn judged_paths(p: &RunPaths, out: Option<&str>, tmp: Option<&str>) -> RunPaths {
+    let out = out.unwrap_or(&p.out);
+    RunPaths {
+        out: out.into(),
+        tmp: tmp.unwrap_or(&p.tmp).into(),
+        hook: util::join(&[out, "hook"]),
+        strace: util::join(&[out, "strace.log"]),
+        coverage: util::join(&[out, "coverage"]),
+    }
 }
 
 /// The temporary directory of an earlier run, if `dir` is one: a directory (not a link) directly in the OS temporary
@@ -88,8 +97,8 @@ fn mkdtemp(prefix: &str) -> Result<String> {
     bail!("could not create a temporary directory {prefix}XXXXXX")
 }
 
-/// Whether run may clear `out`: not the audited directory nor one around it nor the OS's, and pawtrail's output (marked,
-/// or holding only what pawtrail writes) or empty
+/// Whether run may clear `out`: not the audited directory nor one around it nor the OS's, and pawtrail's output (marked)
+/// or empty. Names alone prove nothing: another tool's `coverage/` looks like pawtrail's, and run would remove it
 pub fn check_out_dir(out: &str, config: &Config) -> Result<()> {
     let real = util::realpath(out).unwrap_or_else(|| util::normalize(out));
     let root = util::realpath(&config.root).unwrap_or_else(|| config.root.clone());
@@ -101,7 +110,7 @@ pub fn check_out_dir(out: &str, config: &Config) -> Result<()> {
     }
     let Ok(rd) = std::fs::read_dir(out) else { bail!("--out {out}: not a directory") };
     let names: Vec<String> = rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-    if !names.is_empty() && !names.iter().any(|n| n == OUT_MARK) && !names.iter().all(|n| OUT_FILES.contains(&n.as_str())) {
+    if !names.is_empty() && !names.iter().any(|n| n == OUT_MARK) {
         bail!("--out {out}: not pawtrail's output directory (no {OUT_MARK}); run clears it, so give an empty or new directory");
     }
     Ok(())
