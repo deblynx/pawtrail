@@ -1,0 +1,7 @@
+#!/bin/sh
+# Refuses a commit message that links a Claude Code session (a `Claude-Session:` trailer, or a claude.ai/code/session_
+# URL): a session is private to its owner, the history is not. Enable with `git config core.hooksPath .githooks`.
+if grep -Eiq '^Claude-Session:|claude\.ai/code/session_' "$1"; then
+  echo "commit-msg: the message links a Claude Code session; remove the Claude-Session line or the session URL" >&2
+  exit 1
+fi

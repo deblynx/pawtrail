@@ -13,6 +13,8 @@ cargo build --release --locked
 ./target/release/pawtrail run .   # pawtrail audits itself
 ```
 
+Enable the repository's git hooks once: `git config core.hooksPath .githooks` (`commit-msg` refuses a message that links a Claude Code session).
+
 Without bubblewrap or strace, the tests that run the sandbox skip themselves, saying so. `PAWTRAIL_REQUIRE_SANDBOX=1` turns the skip into a failure; CI sets it.
 
 The coverage of the Rust code, as the `coverage` job in CI measures it:
