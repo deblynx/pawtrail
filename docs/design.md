@@ -2,7 +2,7 @@
 
 English | [日本語](ja/design.md)
 
-A way to make sure, mechanically and not by human review alone, that a tool makes no unexpected external operations (file writes, network connections, started processes). For how to use it, see the [README](../README.md); for how the code is put together, [architecture.md](architecture.md).
+A way to make sure, mechanically and not by human review alone, that a tool makes no unexpected external operations (file writes, network connections, started processes). For how to use it, see the [README](../README.md) and [reference.md](reference.md); for how the code is put together, [architecture.md](architecture.md).
 
 ![Three stages, static analysis, recording inside a sandbox, and verification, stop external operations, record them, and check them against the snapshot](images/pawtrail.svg)
 
@@ -72,7 +72,7 @@ The report gives "function, line, package, test name" for every operation, and n
 
 ## In practice
 
-`tests/fixtures/` in the repository holds examples shaped like Node.js tools, each with its snapshot (see the [README](../README.md#example-the-fixtures)). `bad` has three deliberate bad behaviors (a write into the home directory, a `fetch` to the outside that slips past the lint, and a snapshot too narrow for its write). All the tests pass, and the audit fails on every one of them, with the function and the test name.
+`tests/fixtures/` in the repository holds examples shaped like Node.js tools, each with its snapshot (see [reference.md](reference.md#the-fixtures)). `bad` has three deliberate bad behaviors (a write into the home directory, a `fetch` to the outside that slips past the lint, and a snapshot too narrow for its write). All the tests pass, and the audit fails on every one of them, with the function and the test name.
 
 In CI (`.github/workflows/pawtrail.yml`), pawtrail audits itself (keeping the report as an artifact and commenting a summary on pull requests).
 
@@ -82,4 +82,4 @@ In CI (`.github/workflows/pawtrail.yml`), pawtrail audits itself (keeping the re
 - **The sandbox works per process.** Misuse within the allowed targets (sending more than intended to an allowed host, for example) cannot be stopped. Moving the parts that make external operations into a separate process with narrower allowances narrows it.
 - **File reads are not recorded.** The tests can read the whole file system (and write only to the given directories). The sandbox stops writes outside the allowed places and connections to the outside; it does not stop putting what was read on standard output or into an allowed place.
 - **It is not a mechanism for isolating untrusted code.** It is for finding unintended external operations of your own code. Do not audit untrusted code on a machine with secrets, or in a CI job that has been given secrets (the environment variables are inherited too).
-- Matching strace with the JS hook is approximate (host names and IP addresses, the deletions of the children of an `rm -r`, ...). See the [README](../README.md) for details.
+- Matching strace with the JS hook is approximate (host names and IP addresses, the deletions of the children of an `rm -r`, ...). See [reference.md](reference.md#how-it-works) for details.

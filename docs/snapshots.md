@@ -4,15 +4,9 @@ English | [日本語](ja/snapshots.md)
 
 ## Why
 
-A tool's external operations could be stated in its own source, with a comment on the line that makes each one. The
-comments would sit next to the code they describe, but:
-
-- they would be pawtrail's text in someone else's code: noise to its readers, and left behind if pawtrail goes;
-- a tool could not be audited before its code was changed, and code one does not own could not be commented at all;
-- every language would need its own comment rules and rules of what a comment covers.
-
-A **snapshot** keeps the same knowledge outside the code. pawtrail records what the tests do, groups it by the
-function that did it, and compares it with a snapshot file committed with the tool. A difference is shown for review
+A **snapshot** states a tool's external operations outside its code. pawtrail records what the tests do, groups it by
+the function that did it, and compares it with a snapshot file committed with the tool. The tool's code carries nothing
+of pawtrail's, a tool can be audited without changing its code, and the same file serves every language. A difference is shown for review
 (in the terminal, in report.html, in the pull request's comment); a person accepts it on the command line, and the
 snapshot file changes in the same pull request. The reviewer then reads the change of a tool's external operations as
 the diff of one file.
@@ -92,14 +86,16 @@ change the snapshot (`snapshot::generalize`):
 A person can widen an entry's pattern when accepting it (`--as '{tmp}/**'`; it must match every target seen), or by
 editing the file.
 
-### What stays in pawtrail.json
+### What is in pawtrail.json
 
 - `allow.tests`: the test code's operations are not in the snapshot (they are many, and they are not what is reviewed).
-- `ignore`, `sources`, `tests`, `command`, `env`, `writable`, `vars`, `coverage`: as before.
 - `snapshot.generalize`: the rules above.
-- `allow.runtime`, `allow.unhooked` and `allow.dependencies` are gone: the operations they allowed are entries (under
-  `<runtime>`; under the site that started the process, or `<command>`, with the program in `via`; under the calling
-  site, with the package in `via`). `pawtrail.json` with one of them is an error that says so.
+- The rest (`sources`, `tests`, `command`, `env`, `writable`, `vars`, `ignore`, `coverage`):
+  [reference.md](reference.md#pawtrailjson).
+
+The operations of the runtime, of processes without the JS hook and of dependencies are entries too: under
+`<runtime>`; under the site that started the process, or `<command>`, with the program in `via`; under the calling
+site, with the package in `via`.
 
 ## The snapshot file
 
@@ -113,7 +109,7 @@ the file reads without a parser of its own:
 {"site":"src/app.mts#save","kind":"fs.write","target":"{out}/**","reason":"writes the output file"}
 ```
 
-The file is written by `pawtrail accept`, `pawtrail prune` and `pawtrail snapshot import`; editing it by hand (a wider
+The file is written by `pawtrail accept` and `pawtrail prune`; editing it by hand (a wider
 pattern, a reason) is allowed, and the next write keeps the edit. Two entries with the same site, kind, via and target
 are one.
 
@@ -128,7 +124,6 @@ The terminal is where a snapshot changes; the HTML report only shows.
 | `pawtrail review` | Lists the differences of the last verify in the terminal: numbered, grouped by site with the function's signature, with the target examples, the tests and the line |
 | `pawtrail accept <n>…` | Adds the numbered new operations to the snapshot, then verifies again. `--as <pattern>` widens the target; `--reason <text>` records why. `--all` accepts every new operation (a tool's first snapshot) |
 | `pawtrail prune <n>…` | Removes the numbered unused entries, then verifies again. `--all` removes them all |
-| `pawtrail snapshot import` | Carries the reason of each `// pawtrail:` comment in the code to the entries of its function (of its kind, that have no reason yet), and lists the comments no entry came from (the tests never made their operation: a missing test, or dead code) |
 
 The numbers come from the last `verify` (in `report.json`, with a fingerprint of the snapshot it compared with), and
 are the same in the terminal, in report.html and in the pull request's comment: the new operations first, then the
@@ -142,7 +137,7 @@ belong to that run: a person runs the tests (or `pawtrail verify` on the run's r
 |---|---|
 | A new operation (no entry explains it) | failure |
 | Test code outside `allow.tests` | failure |
-| An attempt the sandbox denied; no or broken records; failed tests; coverage below its floors, or not measured; a malformed coverage exclusion | failure (as before) |
+| An attempt the sandbox denied; no or broken records; failed tests; coverage below its floors, or not measured; a malformed coverage exclusion | failure |
 | An unused entry | reported only (the tests may not have reached it; coverage tells whether its function ran) |
 | An untested external operation call (a sink in a function with no entry of its kind) | reported only: never reached, or reached without an operation being recorded (the lint still finds the sinks, so the report shows code that may make an operation the tests never made) |
 
@@ -165,4 +160,4 @@ The HTML page has no buttons: it is a view.
   a target that depends on timing (a retry's file name) needs a rule.
 - **Keys across languages**: a Rust tool's site comes from the line tables of an optimized build. A function inlined
   into another keeps its own name in the line tables, so the key holds; the caller-address adjustment of stacks
-  matters more than before, since a wrong line can change a key.
+  matters, since a wrong line can change a key.

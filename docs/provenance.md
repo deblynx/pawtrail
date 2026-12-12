@@ -18,8 +18,8 @@ running the tests again gives the same result.
 | `result` | Whether it passed, the failures, and a digest of what does not vary from run to run, with the lines it is made of |
 | `trust` | How far to trust the run (below) |
 
-`format` is the manifest's format (2). A manifest of another format is not compared: `--manifest` stops with an error
-saying to make it again with this pawtrail (format 1 held the test command unmasked, with no hash of it).
+`format` is the manifest's format (1). A manifest of another format is not compared: `--manifest` stops with an error
+saying to make it again with this pawtrail.
 
 The result's digest is made from the verdicts by function, kind, `via` and entry target (the generalized pattern, not
 the targets seen), the entries used, and whether the run passed: not from the counts, the temporary names or the times. Two
@@ -112,7 +112,6 @@ move the manifest out of there first.
 - Hashes tie things together; they do not say where they came from. Without the signature, records and a manifest made up
   together would agree.
 - The JS hook's records and the coverage are written inside the sandbox, by processes of the code under audit: their
-  hashes say they are the ones the result was made from, not that they are true. The verdicts rest on strace's record, as
-  before.
+  hashes say they are the ones the result was made from, not that they are true. The verdicts rest on strace's record.
 - A test whose behavior depends on time or on the machine gives another result when run again: the lines that differ say
   which.

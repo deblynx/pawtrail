@@ -29,7 +29,7 @@ What counts as a vulnerability here, for example:
 - The code under audit can change strace's record, the exit status or the location of the temporary directory, so that pawtrail reports no failure.
 - An operation is reported as allowed although no entry of the snapshot and no setting allows it.
 - `run` deletes something other than its own output directory and its own previous temporary directory.
-- A secret that the redaction rules cover (see "Recording the arguments" in the README) is left in a report.
+- A secret that the redaction rules cover (see "Recording the arguments" in `docs/reference.md`) is left in a report.
 
 The limitations listed in the README and in `docs/design.md` are known and not vulnerabilities.
 

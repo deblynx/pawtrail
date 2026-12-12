@@ -16,7 +16,7 @@ The repository holds what a run needs:
 
 | Where | What |
 |---|---|
-| `Cargo.toml`, `[profile.mutants]` | The build profile of the mutants: not optimized (measured: a run takes 38% less than at opt-level 1; builds take half the time, tests a third more), with the line tables that one test needs (it maps the test binary's own addresses back to source lines) |
+| `Cargo.toml`, `[profile.mutants]` | The build profile of the mutants: not optimized (the builds, which dominate a run, take half the time; the tests take a little longer), with the line tables that one test needs (it maps the test binary's own addresses back to source lines) |
 | `.cargo/mutants.toml` | cargo-mutants' settings: that profile, and the mutants left out on purpose, each with its reason (see "Equivalent mutants") |
 | `PAWTRAIL_PROPTEST_CASES` | Fewer cases for the property tests (`200` is enough: a mutant they catch is caught in their first cases) |
 | `PAWTRAIL_REQUIRE_SANDBOX=1` | The sandboxed tests must run, not skip: without them, every mutant of the sandbox's code would survive |
@@ -25,14 +25,14 @@ The repository holds what a run needs:
 
 ```bash
 export PAWTRAIL_REQUIRE_SANDBOX=1 PAWTRAIL_PROPTEST_CASES=200
-cargo mutants -j 2                         # the whole crate (about 1,650 mutants: two hours on 4 cores)
+cargo mutants -j 2                         # the whole crate (about two hours on 4 cores)
 cargo mutants -j 2 --file src/verify.rs    # one file
 cargo mutants -j 2 --re 'patterns::matches' # the mutants whose description matches
 git diff main... -- src > pr.diff && cargo mutants --in-diff pr.diff   # only the lines a change touched
 cargo mutants -j 2 --iterate               # again, skipping the mutants caught last time (after writing tests)
 ```
 
-- **Run on a fixed tree.** cargo-mutants copies the source tree for each job, and a job can start after the run did: a run in a tree being edited tests some mutants on other code (here, tests whose golden files did not exist yet failed, and their mutants were counted as caught). Take a snapshot that nothing edits: `git worktree add --detach /tmp/pt-mutants HEAD`, and run there.
+- **Run on a fixed tree.** cargo-mutants copies the source tree for each job, and a job can start after the run did: a run in a tree being edited tests some mutants on other code, and counts that code's failures as caught mutants. Take a snapshot that nothing edits: `git worktree add --detach /tmp/pt-mutants HEAD`, and run there.
 - **Split a long run.** `--shard k/n` runs the k-th of n parts; the weekly CI job runs four shards in parallel.
 - **Leave the machine to it.** Other builds and tests on the same cores slow it down by half or more.
 - `-j` is the number of mutants built and tested at once; each build uses several cores. `-j 2` suits 4 cores.
@@ -106,7 +106,7 @@ Take them one by one, most important code first (`verify`, `patterns`, `strace`,
 | **Real bug** | Writing the test shows the code itself is wrong | Fix the code, keep the test |
 
 Before recording a mutant as equivalent, ask whether the code it changes is needed: a condition that cannot change a
-result is a condition to remove (in pawtrail: a check repeated just after it, a special case that the general one
+result is a condition to remove (a check repeated just after it, a special case that the general one
 already gives, an argument list's length that valid code always has). Then the mutant is gone, not excluded.
 
 Exclusions name the file and the function, not the line (lines move): when the code that needs one is inside a large
@@ -117,12 +117,12 @@ Rules of thumb:
 - A test written for a mutant must describe a behavior, not the mutant. "A unix: pattern does not match another socket" is a test; "`&&` is not `||`" is not.
 - One test usually kills several mutants. Group them by the behavior they change before writing anything.
 - Never weaken a test or skip one to make a mutant pass.
-- **Compare whole outputs.** Most survivors were in code a test ran but did not look at: a test that compares a few
+- **Compare whole outputs.** A survivor is often in code a test ran but did not look at: a test that compares a few
   fields lets every other field go. The results of `verify` and the reports are compared whole with files in
   `tests/golden/` (`PAWTRAIL_UPDATE_GOLDEN=1` writes them; read the difference before committing it).
-- **A survivor on one machine only** is a test that depends on its environment: the test of the earlier temporary
-  directory built a path from TMPDIR's parent, which existed only when TMPDIR was one level deep. A test that needs a
-  condition asserts it (`the path exists`), so that it fails instead of passing for nothing.
+- **A survivor on one machine only** is a test that depends on its environment (a path that exists on one machine
+  only, for example). A test that needs a condition asserts it (`the path exists`), so that it fails instead of passing
+  for nothing.
 - **A mutant caught in one run and missed in another**, with nothing changed between, was caught by a test that failed
   for another reason (a flaky test, a loaded machine): read its log (`mutants.out/log/`) for the test that failed
   before counting it.
