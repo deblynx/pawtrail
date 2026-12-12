@@ -1,5 +1,9 @@
 # cargo-mutants settings: see docs/mutation-testing.md
 profile = "mutants"
+# nextest with its mutants profile (.config/nextest.toml): the quick tests first, and the first failure ends the run.
+# A caught mutant takes seconds instead of the whole suite
+test_tool = "nextest"
+additional_cargo_test_args = ["--profile", "mutants"]
 
 # Mutants left out on purpose, each with the reason it cannot be caught. Every entry is reviewed like code: it says
 # why no test can tell the mutant from the code ("equivalent"), or why the tests cannot make the situation ("untestable

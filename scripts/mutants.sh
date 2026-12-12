@@ -32,6 +32,7 @@ fi
 [ "$(id -u)" -ne 0 ] || [ "${MUTANTS_ALLOW_ROOT:-}" = 1 ] ||
   fail "do not run as root: a mutant could write or remove anywhere (in a throwaway container or VM: MUTANTS_ALLOW_ROOT=1)"
 command -v cargo-mutants >/dev/null || fail "cargo-mutants is not installed: cargo install cargo-mutants@27.1.0 --locked"
+command -v cargo-nextest >/dev/null || fail "cargo-nextest is not installed: cargo install cargo-nextest@0.9.151 --locked"
 command -v strace >/dev/null || fail "strace is not installed"
 command -v bwrap >/dev/null || fail "bubblewrap is not installed"
 bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net --unshare-pid -- true 2>/dev/null ||

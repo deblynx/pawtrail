@@ -1,8 +1,10 @@
 # Mutation testing (cargo-mutants): does a test fail when the code is changed? See docs/mutation-testing.md.
-# - On pull requests, only the mutants in the lines the pull request changes (--in-diff), in four shards (a change to most
+# - On pull requests, only the mutants in the lines the pull request changes (--in-diff), in eight shards (a change to most
 #   of src/ has as many mutants as the crate): a mutant no test kills there is a test to write, or an equivalent mutant to
 #   record in .cargo/mutants.toml with its reason.
-# - Every week, the whole crate in four shards, for the score and its trend.
+# - Every week, the whole crate in eight shards, for the score and its trend.
+# Eight shards: the whole crate is about ten hours of a runner (about 40 s a mutant, two at once), so a shard takes under
+# two of the three hours it has
 name: mutants
 on:
   pull_request:
@@ -24,8 +26,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
-    name: mutants (${{ github.event_name == 'pull_request' && 'the diff, ' || '' }}shard ${{ matrix.shard }}/4)
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    name: mutants (${{ github.event_name == 'pull_request' && 'the diff, ' || '' }}shard ${{ matrix.shard }}/8)
     # The runner can be changed with the repository variable CI_RUNNER; ubuntu-22.04 when it is not set
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-22.04' }}
     timeout-minutes: 180
@@ -48,7 +50,7 @@ jobs:
         run: rustup toolchain install
       - uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1
         with:
-          tool: cargo-mutants@27.1.0
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.151
       - name: Mutants in the pull request's lines
         if: github.event_name == 'pull_request'
         env:
@@ -56,10 +58,10 @@ jobs:
         run: |
           git diff "$BASE"...HEAD -- src > pr.diff
           if [ ! -s pr.diff ]; then echo "no change to src/"; exit 0; fi
-          cargo mutants --in-diff pr.diff --shard ${{ matrix.shard }}/4 -j 2 --no-shuffle
+          cargo mutants --in-diff pr.diff --shard ${{ matrix.shard }}/8 -j 2 --no-shuffle
       - name: Mutants of the whole crate (one shard)
         if: github.event_name != 'pull_request'
-        run: cargo mutants --shard ${{ matrix.shard }}/4 -j 2
+        run: cargo mutants --shard ${{ matrix.shard }}/8 -j 2
       - name: Summary
         if: always()
         run: |

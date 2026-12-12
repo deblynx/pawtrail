@@ -1,0 +1,9 @@
+# cargo-nextest settings. The mutants profile is the one cargo-mutants uses (docs/mutation-testing.md): a mutant is
+# caught by its first failing test, so the quick tests run first and the first failure ends the run
+[profile.mutants]
+fail-fast = { max-fail = 1, terminate = "immediate" }
+
+# The tests that run the sandbox take most of the time: last
+[[profile.mutants.overrides]]
+filter = 'binary(cli) | binary(verify)'
+priority = -10

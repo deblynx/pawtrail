@@ -9,7 +9,7 @@ pawtrail uses [cargo-mutants](https://mutants.rs/). This document is the method:
 ## Setup
 
 ```bash
-cargo install cargo-mutants --locked   # the version CI uses is in .github/workflows/mutants.yml
+cargo install cargo-mutants cargo-nextest --locked   # the versions CI uses are in .github/workflows/mutants.yml
 ```
 
 The repository holds what a run needs:
@@ -17,7 +17,8 @@ The repository holds what a run needs:
 | Where | What |
 |---|---|
 | `Cargo.toml`, `[profile.mutants]` | The build profile of the mutants: not optimized (the builds, which dominate a run, take half the time; the tests take a little longer), with the line tables that one test needs (it maps the test binary's own addresses back to source lines) |
-| `.cargo/mutants.toml` | cargo-mutants' settings: that profile, and the mutants left out on purpose, each with its reason (see "Equivalent mutants") |
+| `.cargo/mutants.toml` | cargo-mutants' settings: that profile, the tests run with nextest, and the mutants left out on purpose, each with its reason (see "Equivalent mutants") |
+| `.config/nextest.toml`, `[profile.mutants]` | How nextest runs the tests of a mutant: the quick tests first (the sandboxed tests of `tests/cli.rs` and `tests/verify.rs` last), and the first failure ends the run, so a caught mutant takes seconds instead of the whole suite |
 | `PAWTRAIL_PROPTEST_CASES` | Fewer cases for the property tests (`200` is enough: a mutant they catch is caught in their first cases) |
 | `PAWTRAIL_REQUIRE_SANDBOX=1` | The sandboxed tests must run, not skip: without them, every mutant of the sandbox's code would survive |
 
@@ -33,7 +34,7 @@ cargo mutants -j 2 --iterate               # again, skipping the mutants caught 
 ```
 
 - **Run on a fixed tree.** cargo-mutants copies the source tree for each job, and a job can start after the run did: a run in a tree being edited tests some mutants on other code, and counts that code's failures as caught mutants. Take a snapshot that nothing edits: `git worktree add --detach /tmp/pt-mutants HEAD`, and run there.
-- **Split a long run.** `--shard k/n` runs the k-th of n parts; CI runs four shards in parallel.
+- **Split a long run.** `--shard k/n` runs the k-th of n parts; CI runs eight shards in parallel.
 - **Leave the machine to it.** Other builds and tests on the same cores slow it down by half or more.
 - `-j` is the number of mutants built and tested at once; each build uses several cores. `-j 2` suits 4 cores.
 
@@ -133,5 +134,5 @@ Rules of thumb:
 
 `.github/workflows/mutants.yml`:
 
-- **On pull requests**, only the mutants in the lines the pull request changes (`--in-diff`), in four shards. A survivor there fails the job: write the test, or record the mutant as equivalent with its reason.
-- **Every week**, the whole crate in four shards. The summary lists the survivors; the results are kept as an artifact. Follow the score's trend.
+- **On pull requests**, only the mutants in the lines the pull request changes (`--in-diff`), in eight shards. A survivor there fails the job: write the test, or record the mutant as equivalent with its reason.
+- **Every week**, the whole crate in eight shards. The summary lists the survivors; the results are kept as an artifact. Follow the score's trend.
