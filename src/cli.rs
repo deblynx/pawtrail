@@ -30,7 +30,8 @@ dir is the directory with pawtrail.json (default: the current directory).
 --lang is the language of the reports and of this output: en (the default) or ja.
   PAWTRAIL_LANG sets it too; --lang wins.
 With --manifest, the exit code says whether the result is reproduced (0) or not (1), whatever the verdict.
-lint --json prints the external operation calls as JSON.";
+lint --json prints the external operation calls as JSON (--json is for lint only).
+pawtrail --version prints the version.";
 
 /// The language: --lang, else PAWTRAIL_LANG, else English
 fn choose_lang(arg: Option<&str>) -> Result<Lang> {
@@ -229,6 +230,10 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
         println!("{USAGE}");
         return Ok(0);
     }
+    if cmd == "-V" || cmd == "--version" {
+        println!("pawtrail {}", env!("CARGO_PKG_VERSION"));
+        return Ok(0);
+    }
     let mut rest = argv.iter().skip(1).peekable();
     if cmd == "snapshot" {
         match rest.next().map(String::as_str) {
@@ -264,7 +269,8 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
                 bail!("--lang needs en or ja\n\n{USAGE}");
             };
             lang_arg = Some(v);
-        } else if a == "--json" {
+        } else if cmd == "lint" && a == "--json" {
+            // (lint only: run or verify with it would print the lint and pass without auditing anything)
             json = true;
         } else if (cmd == "run" || cmd == "verify") && a == "--manifest" {
             let Some(v) = rest.next().filter(|v| !v.is_empty()).cloned() else {

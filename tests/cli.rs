@@ -72,6 +72,26 @@ fn an_option_without_its_value_is_refused_before_anything_is_removed() {
     assert!(std::path::Path::new(&dir.path("keep.txt")).is_file() && std::path::Path::new(&dir.path("pawtrail.json")).is_file());
 }
 
+/// `--json` is lint's: with another command it is refused (exit 2) before anything is removed, never a pass that audited
+/// nothing (run --json and verify --json used to print the lint and exit 0)
+#[test]
+fn json_is_refused_outside_lint() {
+    let root = format!("{}/tests/fixtures/bad", common::root());
+    let out = TempDir::new("pawtrail-out-");
+    std::fs::write(out.path(OUT_MARK), "").unwrap();
+    std::fs::write(out.path("report.md"), "kept").unwrap();
+    for cmd in ["run", "verify", "review", "accept", "prune"] {
+        let r = Command::new(env!("CARGO_BIN_EXE_pawtrail")).env_remove("PAWTRAIL_LANG").args([cmd, &root, "--out", &out.0, "--json"]).output().unwrap();
+        let stderr = String::from_utf8_lossy(&r.stderr);
+        assert_eq!(r.status.code(), Some(2), "{cmd}: {stderr}");
+        assert!(stderr.contains("unknown option --json"), "{cmd}: {stderr}");
+    }
+    assert_eq!(std::fs::read_to_string(out.path("report.md")).unwrap(), "kept", "nothing removed");
+    let r = Command::new(env!("CARGO_BIN_EXE_pawtrail")).env_remove("PAWTRAIL_LANG").args(["lint", &root, "--json"]).output().unwrap();
+    assert_eq!(r.status.code(), Some(0));
+    assert!(serde_json::from_slice::<Value>(&r.stdout).unwrap()["sinks"].is_array());
+}
+
 /// The path of the earlier run's temporary directory is checked once `..` and links are resolved: only a pawtrail-tmp-*
 /// directly in the OS temporary directory is removed
 #[test]
@@ -99,19 +119,24 @@ fn the_earlier_temporary_directory_must_really_be_one() {
 }
 
 /// run removes the earlier run's temporary directory, silently when that works (a warning is for a removal that failed).
-/// (`run --json` stops after the preparation and the lint: no sandbox needed)
+/// (With a PATH that has rm but not the sandbox tools, run stops right after the preparation: no sandbox needed)
 #[test]
 fn run_removes_the_earlier_temporary_directory_without_a_warning() {
     let out = TempDir::new("pawtrail-out-");
     let root = format!("{}/tests/fixtures/good", common::root());
     let first = prepare_run(run_paths(&out.0), &good()).unwrap();
     std::fs::write(format!("{}/x", first.tmp), "x").unwrap();
-    let r = Command::new(env!("CARGO_BIN_EXE_pawtrail")).env_remove("PAWTRAIL_LANG").args(["run", &root, "--out", &out.0, "--json"]).output().unwrap();
+    let bin = TempDir::new("pawtrail-bin-");
+    let rm = ["/usr/bin/rm", "/bin/rm"].into_iter().find(|p| std::path::Path::new(p).exists()).expect("rm");
+    std::os::unix::fs::symlink(rm, bin.path("rm")).unwrap();
+    let r =
+        Command::new(env!("CARGO_BIN_EXE_pawtrail")).env_remove("PAWTRAIL_LANG").env("PATH", &bin.0).args(["run", &root, "--out", &out.0]).output().unwrap();
     let stderr = String::from_utf8_lossy(&r.stderr).into_owned();
+    assert!(stderr.contains("bwrap is not installed"), "stopped after the preparation: {stderr}");
     let next = std::fs::read_to_string(out.path("tmpdir")).unwrap();
     std::fs::remove_dir_all(next.trim()).unwrap();
     assert!(!std::path::Path::new(&first.tmp).exists(), "the earlier temporary directory is removed");
-    assert!(!stderr.contains("pawtrail:"), "no warning: {stderr}");
+    assert!(!stderr.contains("not removing") && !stderr.contains("could not remove"), "no warning: {stderr}");
 }
 
 /// The temporary directories are new each time (the names do not repeat, even in a row), and a directory that cannot be
@@ -130,7 +155,7 @@ fn temporary_directories_are_new_each_time_and_their_errors_say_why() {
     let r = Command::new(env!("CARGO_BIN_EXE_pawtrail"))
         .env_remove("PAWTRAIL_LANG")
         .env("TMPDIR", "/no-such-dir-pawtrail")
-        .args(["run", &root, "--out", &out.0, "--json"])
+        .args(["run", &root, "--out", &out.0])
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&r.stderr);
@@ -514,13 +539,16 @@ fn pawtrail(args: &[&str]) -> (Option<i32>, String) {
     (r.status.code(), String::from_utf8_lossy(&r.stdout).into_owned() + &String::from_utf8_lossy(&r.stderr))
 }
 
-/// The command line: help, a missing or unknown command, an unknown option, and lint's exit code
+/// The command line: help, the version, a missing or unknown command, an unknown option, and lint's exit code
 #[test]
 fn the_command_line_and_its_exit_codes() {
     let (code, text) = pawtrail(&["--help"]);
     assert_eq!(code, Some(0));
     assert!(text.starts_with("usage: pawtrail"), "{text}");
     assert_eq!(pawtrail(&["-h"]).0, Some(0));
+    for v in ["--version", "-V"] {
+        assert_eq!(pawtrail(&[v]), (Some(0), format!("pawtrail {}\n", env!("CARGO_PKG_VERSION"))));
+    }
     let (code, text) = pawtrail(&[]);
     assert_eq!(code, Some(2));
     assert!(text.starts_with("usage: pawtrail"), "{text}");
