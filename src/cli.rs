@@ -676,7 +676,9 @@ fn inside(file: &str, dir: &str) -> bool {
     matches!((std::fs::canonicalize(file), std::fs::canonicalize(dir)), (Ok(f), Ok(d)) if f.starts_with(&d) && f != d)
 }
 
-/// Whether two paths name the same file (false when either is not there)
+/// Whether two paths name the same file: the same device and inode, so a symbolic or a hard link to it is the same file
+/// (false when either is not there)
 fn same_file(a: &str, b: &str) -> bool {
-    matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+    use std::os::unix::fs::MetadataExt;
+    matches!((std::fs::metadata(a), std::fs::metadata(b)), (Ok(x), Ok(y)) if x.dev() == y.dev() && x.ino() == y.ino())
 }

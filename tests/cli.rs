@@ -1140,6 +1140,19 @@ fn records_changed_after_the_run_are_judged_broken() {
         assert_eq!(std::fs::read_to_string(&manifest).unwrap(), signed);
         assert_eq!(std::fs::read_to_string(out.path("report.json")).unwrap(), report);
     }
+    // the same through a hard link or a symbolic link to it from elsewhere
+    let links = TempDir::new("pawtrail-out-");
+    std::fs::hard_link(&manifest, links.path("hard.json")).unwrap();
+    std::os::unix::fs::symlink(&manifest, links.path("soft.json")).unwrap();
+    for link in [links.path("hard.json"), links.path("soft.json")] {
+        for _ in 0..2 {
+            let (code, text) = pawtrail(&["verify", &project.0, "--out", &out.0, "--manifest", &link]);
+            assert_eq!(code, Some(1), "{link}: {text}");
+            assert!(text.contains("reports not written") && text.contains("result    DIFFERS"), "{link}: {text}");
+            assert_eq!(std::fs::read_to_string(&manifest).unwrap(), signed, "{link}");
+            assert_eq!(std::fs::read_to_string(out.path("report.json")).unwrap(), report, "{link}");
+        }
+    }
     // with --report elsewhere, the reports are written there
     let rep = TempDir::new("pawtrail-out-");
     let (code, text) = pawtrail(&["verify", &project.0, "--out", &out.0, "--manifest", &manifest, "--report", &rep.0]);
@@ -1147,8 +1160,9 @@ fn records_changed_after_the_run_are_judged_broken() {
     assert!(util::exists(&rep.path("manifest.json")) && std::fs::read_to_string(&manifest).unwrap() == signed, "{text}");
     // run would write its own manifest over it, or clear the directory that holds it (with the reports elsewhere): refused
     // before anything is cleared
-    for args in [vec![], vec!["--report", rep.0.as_str()]] {
-        let mut all = vec!["run", project.0.as_str(), "--out", out.0.as_str(), "--manifest", manifest.as_str()];
+    let hard = links.path("hard.json");
+    for (given, args) in [(&manifest, vec![]), (&manifest, vec!["--report", rep.0.as_str()]), (&hard, vec![])] {
+        let mut all = vec!["run", project.0.as_str(), "--out", out.0.as_str(), "--manifest", given.as_str()];
         all.extend(args.iter().copied());
         let (code, text) = pawtrail(&all);
         assert_eq!(code, Some(2), "{args:?}: {text}");
