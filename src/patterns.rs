@@ -150,6 +150,9 @@ mod tests {
         assert!(matches("exec", "**/bin/tool", "usr/local/bin/tool", &v()).unwrap());
         assert!(matches("exec", "node", "/usr/bin/node", &v()).unwrap());
         assert!(matches("net", "127.0.0.1:*", "127.0.0.1:80", &v()).unwrap());
+        // brackets are themselves: an IPv6 target as strace's records write it
+        assert!(matches("net", "[::1]:*", "[::1]:9", &v()).unwrap());
+        assert!(!matches("net", "[::1]:*", "1:9", &v()).unwrap());
         assert!(matches("net", "unix:/run/*.sock", "unix:/run/a.sock", &v()).unwrap());
         // a unix: pattern: the socket must match it, and be a unix socket
         assert!(!matches("net", "unix:/run/*.sock", "unix:/other/a.sock", &v()).unwrap());

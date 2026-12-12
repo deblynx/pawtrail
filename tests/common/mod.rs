@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 use std::path::PathBuf;
+use std::process::Command;
 
 /// A fresh directory under the temporary directory, removed when dropped
 pub struct TempDir(pub String);
@@ -57,4 +58,33 @@ pub fn golden_text(rel: &str, text: &str) {
             .collect();
         panic!("{path} differs ({} lines, {} wanted):\n{}", text.lines().count(), want.lines().count(), diff.join("\n"));
     }
+}
+
+/// Whether the tests run inside pawtrail's own sandbox (the self-audit: PAWTRAIL_LOG_DIR is set there)
+pub fn inside_pawtrail() -> bool {
+    std::env::var_os("PAWTRAIL_LOG_DIR").is_some()
+}
+
+/// Whether a missing sandbox fails the test instead of skipping it: PAWTRAIL_REQUIRE_SANDBOX (CI sets it), except inside
+/// pawtrail's own sandbox, where the sandbox cannot nest whatever the variable says, since a process has one tracer only
+pub fn sandbox_required() -> bool {
+    std::env::var_os("PAWTRAIL_REQUIRE_SANDBOX").is_some() && !inside_pawtrail()
+}
+
+/// Whether the tests that run the whole sandbox can run here. Inside pawtrail's own sandbox they skip before starting
+/// anything (bwrap would only make its mount points, under strace, to find that strace cannot nest); elsewhere a missing
+/// bwrap (with user namespaces) or strace is a skip, or a failure where the sandbox is required
+pub fn sandbox_usable() -> bool {
+    if inside_pawtrail() {
+        eprintln!("skipped: inside pawtrail's sandbox (strace cannot run under strace)");
+        return false;
+    }
+    let ok = Command::new("bwrap").args(["--ro-bind", "/", "/", "--unshare-net", "true"]).output().is_ok_and(|o| o.status.success())
+        && Command::new("strace").args(["-o", "/dev/null", "true"]).output().is_ok_and(|o| o.status.success());
+    if !ok {
+        // CI sets PAWTRAIL_REQUIRE_SANDBOX: there, a missing sandbox is a failure, not a skip
+        assert!(!sandbox_required(), "bwrap (with user namespaces) and strace are required");
+        eprintln!("skipped: needs bwrap (with user namespaces) and strace");
+    }
+    ok
 }

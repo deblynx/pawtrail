@@ -172,7 +172,7 @@ test('options are described without their secrets: headers by name, credentials 
   const cwd = process.cwd();
   process.chdir(tmp);
   const rs = await recordedBy(async () => {
-    await fetch(url, { headers: { authorization: 'Bearer abcdefghijkl', 'x-plain': 'v1' } });
+    await fetch(url, { headers: { authorization: 'Bearer abcdefghijkl', 'x-plain': 'PLAIN-HEADER-VALUE' } });
     await fetch(new URL(url), { headers: new Headers({ cookie: 'c=SECRETCOOKIE' }), body: 'DATA-BODY', method: 'POST' });
     fs.writeFileSync('relative-hooktest.txt', 'x', { encoding: 'utf8', mode: 0o600 });
     fs.rmSync('relative-hooktest.txt');
@@ -185,7 +185,7 @@ test('options are described without their secrets: headers by name, credentials 
     server.close();
   });
   const text = JSON.stringify(rs);
-  for (const secret of ['abcdefghijkl', 'SECRETCOOKIE', 'DATA-BODY', 'v1', 'PW-1']) assert.ok(!text.includes(secret), `${secret} in ${text}`);
+  for (const secret of ['abcdefghijkl', 'SECRETCOOKIE', 'DATA-BODY', 'PLAIN-HEADER-VALUE', 'PW-1']) assert.ok(!text.includes(secret), `${secret} in ${text}`);
   const fetched = rs.filter((r) => r.op === 'fetch');
   assert.deepEqual(fetched[0].params[1].headers, ['authorization', 'x-plain']);
   assert.deepEqual(fetched[1].params[1].headers, ['cookie']);

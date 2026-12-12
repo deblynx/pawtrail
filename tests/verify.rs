@@ -863,15 +863,7 @@ cp.execSync('true --password CANARY5 ' + 'x'.repeat(600));
 // --- the whole run, in the real sandbox (needs bubblewrap with user namespaces, and strace) ---
 
 fn sandbox_ok() -> bool {
-    // strace must be able to trace: not under another strace (when pawtrail audits itself, a process has one tracer only)
-    let ok = Command::new("bwrap").args(["--ro-bind", "/", "/", "--unshare-net", "true"]).output().is_ok_and(|o| o.status.success())
-        && Command::new("strace").args(["-o", "/dev/null", "true"]).output().is_ok_and(|o| o.status.success());
-    if !ok {
-        // CI sets this: there, a missing sandbox is a failure, not a skip
-        assert!(std::env::var("PAWTRAIL_REQUIRE_SANDBOX").is_err(), "bwrap (with user namespaces) and strace are required");
-        eprintln!("skipped: needs bwrap (with user namespaces) and strace");
-    }
-    ok
+    common::sandbox_usable()
 }
 
 /// Runs the audit of a fixture; returns the exit code, report.json and the output

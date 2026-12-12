@@ -501,7 +501,7 @@ fn the_output_directory_must_not_be_inside_a_writable_directory() {
     let vars = pawtrail::verify::default_vars(&config, &p.tmp, &p.coverage).unwrap();
     let err = pawtrail::run::run_sandboxed(&config, &p, &vars.map, false).unwrap_err().to_string();
     if err.contains("is not installed") {
-        assert!(std::env::var("PAWTRAIL_REQUIRE_SANDBOX").is_err(), "{err}");
+        assert!(!common::sandbox_required(), "{err}");
         eprintln!("skipped: needs bwrap and strace");
         return;
     }
@@ -683,7 +683,7 @@ fn the_output_directory_must_not_be_a_writable_directory() {
     let vars = pawtrail::verify::default_vars(&config, &p.tmp, &p.coverage).unwrap();
     let err = pawtrail::run::run_sandboxed(&config, &p, &vars.map, false).unwrap_err().to_string();
     if err.contains("is not installed") {
-        assert!(std::env::var("PAWTRAIL_REQUIRE_SANDBOX").is_err(), "{err}");
+        assert!(!common::sandbox_required(), "{err}");
         return;
     }
     assert!(err.contains("is inside the writable directory"), "{err}");
@@ -753,11 +753,7 @@ fn check_probe_js(p: &pawtrail::run::RunPaths, pp: &pawtrail::run::RunPaths, all
 /// A run whose recording is broken fails, saying so: here strace's records of the probe lose its datagram
 #[test]
 fn a_broken_recording_fails_the_run() {
-    let ok = Command::new("bwrap").args(["--ro-bind", "/", "/", "--unshare-net", "true"]).output().is_ok_and(|o| o.status.success())
-        && Command::new("strace").args(["-o", "/dev/null", "true"]).output().is_ok_and(|o| o.status.success());
-    if !ok {
-        assert!(std::env::var("PAWTRAIL_REQUIRE_SANDBOX").is_err(), "bwrap (with user namespaces) and strace are required");
-        eprintln!("skipped: needs bwrap and strace");
+    if !common::sandbox_usable() {
         return;
     }
     let root = format!("{}/tests/fixtures/good", common::root());
@@ -781,11 +777,7 @@ fn a_broken_recording_fails_the_run() {
 /// coverage (no Node process wrote any), the report has no coverage rather than every file "not loaded"
 #[test]
 fn a_javascript_tool_probes_node_and_coverage_needs_node_coverage() {
-    let ok = Command::new("bwrap").args(["--ro-bind", "/", "/", "--unshare-net", "true"]).output().is_ok_and(|o| o.status.success())
-        && Command::new("strace").args(["-o", "/dev/null", "true"]).output().is_ok_and(|o| o.status.success());
-    if !ok {
-        assert!(std::env::var("PAWTRAIL_REQUIRE_SANDBOX").is_err(), "bwrap (with user namespaces) and strace are required");
-        eprintln!("skipped: needs bwrap and strace");
+    if !common::sandbox_usable() {
         return;
     }
     let root = format!("{}/tests/fixtures/good", common::root());
