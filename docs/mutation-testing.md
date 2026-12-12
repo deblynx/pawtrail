@@ -33,7 +33,7 @@ cargo mutants -j 2 --iterate               # again, skipping the mutants caught 
 ```
 
 - **Run on a fixed tree.** cargo-mutants copies the source tree for each job, and a job can start after the run did: a run in a tree being edited tests some mutants on other code, and counts that code's failures as caught mutants. Take a snapshot that nothing edits: `git worktree add --detach /tmp/pt-mutants HEAD`, and run there.
-- **Split a long run.** `--shard k/n` runs the k-th of n parts; the weekly CI job runs four shards in parallel.
+- **Split a long run.** `--shard k/n` runs the k-th of n parts; CI runs four shards in parallel.
 - **Leave the machine to it.** Other builds and tests on the same cores slow it down by half or more.
 - `-j` is the number of mutants built and tested at once; each build uses several cores. `-j 2` suits 4 cores.
 
@@ -133,5 +133,5 @@ Rules of thumb:
 
 `.github/workflows/mutants.yml`:
 
-- **On pull requests**, only the mutants in the lines the pull request changes (`--in-diff`). A survivor there fails the job: write the test, or record the mutant as equivalent with its reason.
+- **On pull requests**, only the mutants in the lines the pull request changes (`--in-diff`), in four shards. A survivor there fails the job: write the test, or record the mutant as equivalent with its reason.
 - **Every week**, the whole crate in four shards. The summary lists the survivors; the results are kept as an artifact. Follow the score's trend.
