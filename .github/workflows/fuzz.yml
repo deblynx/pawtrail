@@ -41,7 +41,8 @@ jobs:
           restore-keys: fuzz-corpus-
       - name: Build the fuzz targets
         working-directory: fuzz
-        run: cargo +nightly fuzz build
+        # For the host's target: cargo-fuzz's default is the target it was built for (musl for the prebuilt binary)
+        run: cargo +nightly fuzz build --target "$(rustc +nightly -vV | sed -n 's/^host: //p')"
       - name: Fuzz every target
         working-directory: fuzz
         run: |
