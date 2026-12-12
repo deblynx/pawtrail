@@ -350,7 +350,12 @@ pub fn parse_strace(text: &str, initial_cwd: &str) -> StraceResult {
     let mut line_tid: Option<i64> = None;
     let mut line_event = 0;
     let mut line_child: Option<i64> = None;
+    // A clone that failed (clone3 without kernel support, before glibc falls back to clone) started nothing: its stack
+    // (glibc's frame only) must not replace the thread's last one, which tells where the process that follows is started
+    let mut line_spawn_failed = false;
     let mut thread_stack: HashMap<i64, Vec<StackEntry>> = HashMap::new();
+    // The events of each process made before its program was known (a child's lines before its parent's clone resumes)
+    let mut unknown_program: HashMap<i64, Vec<usize>> = HashMap::new();
     let lines: Vec<&str> = text.split('\n').collect();
     for (n, raw) in lines.iter().enumerate() {
         if let Some(f) = raw.strip_prefix(" > ") {
@@ -369,7 +374,9 @@ pub fn parse_strace(text: &str, initial_cwd: &str) -> StraceResult {
             if let Some(c) = line_child {
                 procs.get_mut(&c).unwrap().spawn_stacks.insert(0, stack.clone());
             }
-            thread_stack.insert(tid, std::mem::take(&mut stack));
+            if !line_spawn_failed {
+                thread_stack.insert(tid, std::mem::take(&mut stack));
+            }
         }
         stack.clear();
         stack_cut = false;
@@ -379,6 +386,7 @@ pub fn parse_strace(text: &str, initial_cwd: &str) -> StraceResult {
         line_tid = Some(tid);
         line_event = events.len();
         line_child = None;
+        line_spawn_failed = false;
         let mut rest = m[2].to_string();
         if root.is_none() {
             root = Some(tid);
@@ -400,6 +408,7 @@ pub fn parse_strace(text: &str, initial_cwd: &str) -> StraceResult {
         // A non-blocking connect returns EINPROGRESS: the connection is being made
         let ok = ret >= 0 || err.as_deref() == Some("EINPROGRESS");
         let errno = if ok { None } else { err };
+        line_spawn_failed = !ok && matches!(name.as_str(), "clone" | "clone3" | "fork" | "vfork");
         let pid = *tgid.get(&tid).unwrap_or(&tid);
         procs.entry(pid).or_insert_with(new_proc);
         // Most lines open files for reading: nothing to do (the same as the check of the flags below, only sooner)
@@ -416,6 +425,9 @@ pub fn parse_strace(text: &str, initial_cwd: &str) -> StraceResult {
             let masked = crate::util::redact_strace(&arg_text);
             let args: String = if masked.chars().count() > 300 { masked.chars().take(300).collect::<String>() + "…" } else { masked };
             let program = p.exe.clone().or_else(|| p.argv.as_ref().and_then(|a| a.first().cloned()));
+            if program.is_none() {
+                unknown_program.entry(pid).or_default().push(events.len());
+            }
             events.push(SysEvent { pid, kind, syscall: name.clone(), target, ok, errno: errno.clone(), stack: vec![], args, stack_cut: false, program });
         };
         let arg = |i: usize| args.get(i);
@@ -446,6 +458,11 @@ pub fn parse_strace(text: &str, initial_cwd: &str) -> StraceResult {
                         }
                         c.spawn_stacks.extend(thread_stack.get(&tid).cloned());
                         line_child = Some(child);
+                        // Its syscalls that came before (its exec, at least) ran the parent's program: the program they
+                        // name, and the `via` of the operations at the command, is the parent's, not unknown
+                        for i in unknown_program.remove(&child).unwrap_or_default() {
+                            events[i].program = p.exe.clone().or_else(|| p.argv.as_ref().and_then(|a| a.first().cloned()));
+                        }
                     }
                 }
             }
@@ -656,6 +673,38 @@ mod tests {
         );
         // a child seen first at the clone has the parent's program until it starts its own
         assert_eq!((r.procs[&3].exe.as_deref(), r.procs[&3].parent), (Some("/r/tool"), Some(1)));
+        // its exec, seen before the clone, was made by the parent's program (else the operation would go through "?")
+        let exec: Vec<(i64, &str, Option<&str>)> = r.events.iter().map(|e| (e.pid, e.kind, e.program.as_deref())).collect();
+        assert_eq!(exec, [(2, "exec", Some("/r/tool"))]);
+    }
+
+    /// Without clone3 (an older kernel, or a sandbox that refuses it), glibc tries it, gets ENOSYS, then calls clone: the
+    /// failed clone3's stack (glibc's frame only) must not hide the one before it, where the program was started
+    #[test]
+    fn a_failed_clone3_keeps_the_stack_of_the_spawn() {
+        let log = [
+            r#"1  execve("/r/tool", ["tool"], 0x0 /* 3 vars */) = 0"#,
+            r#"1  rt_sigprocmask(SIG_BLOCK, ~[], [], 8) = 0"#,
+            " > /r/tool(tool::spawn+0x1) [0x11]",
+            r#"1  clone3({flags=CLONE_VM|CLONE_VFORK|CLONE_CLEAR_SIGHAND, exit_signal=SIGCHLD, stack=0x1, stack_size=0x9000}, 88) = -1 ENOSYS (Function not implemented)"#,
+            " > /usr/lib/libc.so.6(__clone+0x23d) [0x22]",
+            " > unexpected_backtracing_error [0x1000]",
+            r#"1  clone(child_stack=0x1, flags=CLONE_VM|CLONE_VFORK|SIGCHLD <unfinished ...>"#,
+            r#"2  execve("/usr/bin/git", ["git", "status"], 0x0 /* 3 vars */) = 0"#,
+            r#"1  <... clone resumed>) = 2"#,
+            " > /usr/lib/libc.so.6(__clone+0x44) [0x33]",
+            " > unexpected_backtracing_error [0x1000]",
+            r#"1  clone3({flags=CLONE_VM, exit_signal=SIGCHLD, stack=0x1, stack_size=0x9000}, 88) = -1 ENOSYS (Function not implemented)"#,
+            r#"1  clone(child_stack=NULL, flags=SIGCHLD) = 3"#,
+        ]
+        .join("\n");
+        let r = parse_strace(&log, "/w");
+        let offsets = |pid: i64| -> Vec<Vec<u64>> { r.procs[&pid].spawn_stacks.iter().map(|s| s.iter().map(|f| f.offset).collect()).collect() };
+        // the clone's own stack, then the thread's last one before it: the rt_sigprocmask's, not the failed clone3's
+        assert_eq!(offsets(2), [vec![0x33], vec![0x11]]);
+        assert_eq!(r.procs[&2].parent, Some(1));
+        // a failed clone3 with no stack lines changes nothing either
+        assert_eq!(offsets(3), [vec![0x33]]);
     }
 
     /// File names with what the arguments' structure is made of, as strace prints them (taken from strace 6.8): a
