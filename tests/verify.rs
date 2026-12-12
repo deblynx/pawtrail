@@ -87,7 +87,6 @@ fn lint() -> LintResult {
     LintResult {
         files: vec![file.clone()],
         sinks: vec![Sink { file: file.clone(), line: 10, kind: "fs.write", api: "fs.writeFileSync".into() }],
-        annotations: vec![],
         issues: vec![],
         test_code: vec![],
     }

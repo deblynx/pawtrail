@@ -160,7 +160,7 @@ proptest! {
 
 mod run {
     use pawtrail::config::{Allow, Config, CoverageMin, Policy};
-    use pawtrail::lint::{Annotation, LintResult, Sink};
+    use pawtrail::lint::{LintResult, Sink};
     use pawtrail::snapshot::{Entry, Snapshot};
     use pawtrail::strace::parse_strace;
     use pawtrail::verify::{verify, HookRecord, VarList, Verified, VerifyInput};
@@ -210,15 +210,6 @@ mod run {
 
     pub fn lint() -> LintResult {
         let file = "/r/src/a.mts".to_string();
-        let ann = |line: usize, kind: &str, pattern: &str| Annotation {
-            file: file.clone(),
-            line,
-            kind: kind.into(),
-            patterns: vec![pattern.into()],
-            reason: "r".into(),
-            start: line + 1,
-            end: line + 1,
-        };
         LintResult {
             files: vec![file.clone()],
             sinks: vec![
@@ -227,7 +218,6 @@ mod run {
                 Sink { file: file.clone(), line: 30, kind: "exec", api: "child_process.spawn".into() },
                 Sink { file: file.clone(), line: 40, kind: "dynamic", api: "eval".into() },
             ],
-            annotations: vec![ann(9, "fs.write", "{tmp}/out/**"), ann(19, "net", "127.0.0.1:*"), ann(29, "exec", "git"), ann(39, "dynamic", "")],
             issues: vec![],
             test_code: vec![],
         }
@@ -459,7 +449,7 @@ proptest! {
     }
 }
 
-// --- strace strings, secrets, annotations, stacks, line ranges, lint ---
+// --- strace strings, secrets, stacks, line ranges, lint ---
 
 /// A string as strace prints it: printable ASCII as is (\" and \\ escaped), common controls by name, every other byte in
 /// octal, three digits only when a digit follows (as strace does)
@@ -539,20 +529,6 @@ proptest! {
         prop_assert_eq!(util::redact_strace(&args), args);
     }
 
-    /// An annotation's kind, patterns and reason come back as written
-    #[test]
-    fn annotations_parse_back(
-        kind in prop::sample::select(vec!["fs.write", "net", "exec", "worker", "addon", "dynamic"]),
-        // (not "--" alone: that is the separator of the reason, " -- "; see annotation_text in tests/units.rs)
-        patterns in prop::collection::vec("[a-z{}/*.:0-9_-]{1,12}".prop_filter("not the separator", |p| p != "--"), 1..4),
-        reason in "[A-Za-z][A-Za-z ,.()'-]{0,30}[A-Za-z.)]",
-    ) {
-        let patterns = if kind == "dynamic" { vec![] } else { patterns };
-        let text = format!(" {kind} {} -- {reason}", patterns.join(", "));
-        let p = pawtrail::lint::parse_annotation_text(&text).unwrap();
-        prop_assert_eq!((p.kind, p.patterns, p.reason), (kind.to_string(), patterns, reason));
-    }
-
     /// V8 stack frames come back with their file and line, named or not, as paths or file: URLs
     #[test]
     fn stack_frames_parse_back(frames in prop::collection::vec((prop::option::of("[a-zA-Z_.<>]{1,10}"), "/[a-z]{1,6}(/[a-z ]{1,6}){0,3}\\.m?ts", 1..5000u32, 1..200u32, any::<bool>()), 1..6)) {
@@ -586,37 +562,31 @@ proptest! {
         prop_assert_eq!(back, lines);
     }
 
-    /// In a generated program, every sink is found, and every annotation is read (for `pawtrail snapshot import`); a
-    /// sink without one is no problem
+    /// In a generated program, every external operation call is found, and nothing else
     #[test]
-    fn lint_finds_every_sink_and_reads_every_annotation(lines in prop::collection::vec(0..5u8, 0..30)) {
+    fn lint_finds_every_sink(lines in prop::collection::vec(0..5u8, 0..30)) {
         let mut src = vec!["import fs from 'node:fs';".to_string(), "import { spawn } from 'node:child_process';".to_string()];
-        let (mut sinks, mut annotated) = (0, 0);
+        let mut sinks = 0;
         for l in &lines {
             match l {
                 0 => {
-                    src.push("// pawtrail: fs.write {tmp}/** -- writes the output".into());
-                    src.push("fs.writeFileSync('a', 'b');".into());
+                    src.push("fs.writeFileSync('a', 'b'); // writes the output".into());
                     sinks += 1;
-                    annotated += 1;
                 }
                 1 => {
                     src.push("fs.mkdirSync('d', { recursive: true });".into());
                     sinks += 1;
                 }
                 2 => {
-                    src.push("spawn('git', ['status']); // pawtrail: exec git -- reads the status".into());
+                    src.push("spawn('git', ['status']);".into());
                     sinks += 1;
-                    annotated += 1;
                 }
                 3 => src.push("const x = fs.readFileSync('r', 'utf8');".into()),
                 _ => src.push("// fs.writeFileSync('c', 'd') in a comment is not code".into()),
             }
         }
-        let (s, a, issues) = pawtrail::lint::lint_file("/r/src/gen.mts", &src.join("\n"));
+        let s = pawtrail::lint::lint_file("/r/src/gen.mts", &src.join("\n"));
         prop_assert_eq!(s.len(), sinks);
-        prop_assert_eq!(a.len(), annotated);
-        prop_assert!(issues.is_empty(), "{:?}", issues);
     }
 }
 

@@ -1,4 +1,4 @@
-//! Patterns from pawtrail.json and annotations, against any target: never fails (any pattern is a valid one), and a
+//! Patterns from pawtrail.json and the snapshot, against any target: never fails (any pattern is a valid one), and a
 //! literal path pattern matches itself
 #![no_main]
 use libfuzzer_sys::fuzz_target;

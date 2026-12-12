@@ -23,10 +23,9 @@ const SELF_DIR = path.dirname(SELF);
 const ctx = new AsyncLocalStorage();
 
 // Originals, captured before patching (the hook's own writes must not be recorded)
-// pawtrail: fs.write ** -- the hook's own log in $PAWTRAIL_LOG_DIR (the originals, so its writes are not recorded)
+// The hook's own log in $PAWTRAIL_LOG_DIR (the originals, so its writes are not recorded)
 const openSync = fs.openSync;
 const writeSync = fs.writeSync;
-// pawtrail: fs.write ** -- see openSync
 const mkdirSync = fs.mkdirSync;
 
 /** The test that started this process (set by the parent's hook around spawn) */
@@ -58,8 +57,14 @@ function stackNow() {
     .join('\n');
 }
 
+/**
+ * How many wrapped calls are running: a record made inside one is Node calling its own public functions
+ * (appendFileSync calls writeFileSync, rmSync rmdirSync, exec execFile), the same operation recorded already
+ */
+let inside = 0;
+
 function record(kind, op, target, extra) {
-  if (busy) return;
+  if (busy || inside > 0) return;
   busy = true;
   try {
     const c = ctx.getStore();
@@ -191,7 +196,12 @@ function wrap(obj, name, fn) {
   if (typeof orig !== 'function') return;
   const wrapped = function (...args) {
     fn(args, this);
-    return orig.apply(this, args);
+    inside++;
+    try {
+      return orig.apply(this, args);
+    } finally {
+      inside--;
+    }
   };
   Object.defineProperties(wrapped, Object.getOwnPropertyDescriptors(orig));
   obj[name] = wrapped;
@@ -223,6 +233,18 @@ function patchFs(api, suffixes) {
 patchFs(fs, ['', 'Sync']);
 patchFs(fs.promises, ['']);
 wrap(fs, 'createWriteStream', (a) => record('fs.write', 'createWriteStream', abs(a[0]), { params: params(a, [0]) }));
+// Through a descriptor: a file's metadata can be changed through one opened read-only. The target is the descriptor's path
+const readlinkSync = fs.readlinkSync;
+function fdPath(fd) {
+  try {
+    return readlinkSync(`/proc/self/fd/${fd}`);
+  } catch {
+    return `fd:${fd}`;
+  }
+}
+for (const name of ['fchmod', 'fchown', 'futimes', 'ftruncate']) {
+  for (const s of ['', 'Sync']) wrap(fs, name + s, (a) => record('fs.write', name, fdPath(a[0]), { params: params(a, [0]) }));
+}
 
 // --- net / tls: outgoing connections (http, https, undici and fetch all end up here) ---
 function connTarget(args) {
@@ -236,17 +258,16 @@ function connTarget(args) {
   if (typeof a0 === 'string' && !/^\d+$/.test(a0)) return `unix:${a0}`;
   return `${typeof args[1] === 'string' ? args[1] : 'localhost'}:${a0}`;
 }
-// pawtrail: net * -- wraps connect to record it (does not connect by itself)
+// Wraps connect to record it (does not connect by itself)
 wrap(net.Socket.prototype, 'connect', (a) => record('net', 'connect', connTarget(a), { params: params(Array.isArray(a[0]) ? a[0] : a, []) }));
 wrap(tls, 'connect', (a) => record('net', 'tls.connect', connTarget(a), { params: params(a, []) }));
 
-// --- dgram: UDP. The sink the lint sees (and the annotation it asks for) is createSocket, so a socket keeps the stack of
-// its creation, and its connects and sends are recorded with that stack first: they are judged by createSocket's
-// annotation. A connected socket's sends go where its connect said (recorded there); the others name their address ---
+// --- dgram: UDP. A socket keeps the stack of its creation, and its connects and sends are recorded with that stack first:
+// they are operations of the function that created the socket (where the lint sees the sink, createSocket). A connected
+// socket's sends go where its connect said (recorded there); the others name their address ---
 const CREATED = Symbol('pawtrail.created');
-// pawtrail: net * -- wraps createSocket to keep where the socket was created (does not send by itself)
+// Wraps createSocket to keep where the socket was created (does not send by itself)
 const origCreateSocket = dgram.createSocket;
-// pawtrail: net * -- see origCreateSocket
 dgram.createSocket = function (...args) {
   const socket = origCreateSocket.apply(this, args);
   try {
@@ -274,10 +295,9 @@ wrap(dgram.Socket.prototype, 'send', (a, socket) => {
 
 // fetch: record at the call (the connection itself happens later, after the caller's stack is gone), and carry the call
 // site to the connection through AsyncLocalStorage
-// pawtrail: net * -- wraps the global fetch to record it (does not fetch by itself)
+// Wraps the global fetch to record it (does not fetch by itself)
 const origFetch = globalThis.fetch;
 if (typeof origFetch === 'function') {
-  // pawtrail: net * -- see origFetch
   globalThis.fetch = function (input, init) {
     const url = input instanceof Request ? input.url : String(input);
     let target = url;
@@ -306,9 +326,11 @@ for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execF
     if (test && opts?.env && opts.env.PAWTRAIL_LOG_DIR) a[oi] = { ...opts, env: { ...opts.env, PAWTRAIL_TEST: test } };
     const prev = process.env.PAWTRAIL_TEST;
     if (test) process.env.PAWTRAIL_TEST = test;
+    inside++;
     try {
       return orig.apply(this, a);
     } finally {
+      inside--;
       if (prev === undefined) delete process.env.PAWTRAIL_TEST;
       else process.env.PAWTRAIL_TEST = prev;
     }
@@ -316,9 +338,8 @@ for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execF
   Object.defineProperties(wrapped, Object.getOwnPropertyDescriptors(orig));
   childProcess[name] = wrapped;
 }
-// pawtrail: worker ** -- wraps Worker to record it (starts no worker by itself)
+// Wraps Worker to record it (starts no worker by itself)
 const OrigWorker = workerThreads.Worker;
-// pawtrail: worker ** -- see OrigWorker
 workerThreads.Worker = class extends OrigWorker {
   constructor(filename, options) {
     record('worker', 'Worker', filename instanceof URL ? filename.pathname : options?.eval ? '<eval>' : abs(filename), { params: params([options], []) });
@@ -332,7 +353,7 @@ syncBuiltinESMExports();
 
 // --- test names: wrap node:test's test()/it() so the current test is known to every record ---
 try {
-  // pawtrail: dynamic -- loads node:test to wrap test() and it()
+  // Loads node:test to wrap test() and it()
   const require = createRequire(import.meta.url);
   const nodeTest = require('node:test');
   const wrapTest = (orig) =>

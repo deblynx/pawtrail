@@ -126,12 +126,6 @@ pub fn load_config(dir: &str) -> Result<Config> {
     let empty = Map::new();
     let a = a.unwrap_or(&empty);
     for k in a.keys() {
-        if ["runtime", "unhooked", "dependencies"].contains(&k.as_str()) {
-            bail!(
-                "{CONFIG_FILE}: allow.{k} is now part of the snapshot ({}): remove it, run the tests, then `pawtrail accept --all` (docs/snapshots.md)",
-                crate::snapshot::SNAPSHOT_FILE
-            );
-        }
         if k != "tests" {
             bail!("{CONFIG_FILE}: unknown field \"allow.{k}\"");
         }

@@ -5,7 +5,7 @@
 {"site":"<command>","kind":"fs.write","via":"cargo","target":"{root}/target/release/.cargo-lock","reason":"cargo's locks of the build directory"}
 {"site":"src/cli.rs#main_inner","kind":"fs.write","target":"{out}/**","reason":"the directory given with --report"}
 {"site":"src/cli.rs#write","kind":"fs.write","target":"{out}/**","reason":"the records and the reports, in the directories given with --out and --report"}
-{"site":"src/cli.rs#write","kind":"fs.write","target":"{project}/pawtrail.snap","reason":"pawtrail.snap, by accept, prune and snapshot import"}
+{"site":"src/cli.rs#write","kind":"fs.write","target":"{project}/pawtrail.snap","reason":"pawtrail.snap, by accept and prune"}
 {"site":"src/run.rs#have","kind":"exec","target":"sh","reason":"checks that bwrap and strace are installed"}
 {"site":"src/run.rs#mkdtemp","kind":"fs.write","target":"{tmp}/pawtrail-tmp-*","reason":"the sandbox's temporary directory (in the OS temporary directory: {tmp} when audited)"}
 {"site":"src/run.rs#prepare_run","kind":"fs.write","target":"{out}/**","reason":"the output directory given with --out (the records of the earlier run, then the new ones)"}

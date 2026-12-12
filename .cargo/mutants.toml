@@ -36,8 +36,6 @@ exclude_re = [
     # Refs::leave_node: the parent is read only for a callee, the first child of its call or new: entered right after
     # its parent whether or not the stack is popped
     'src/lint\.rs:.*: replace <impl Visit<.a> for Refs<.a, ._>>::leave_node with \(\)$',
-    # lint_rs Collect::node: an equal end replaced by itself
-    'src/lint_rs\.rs:.*: replace > with >= in Collect<._>::node$',
     # ast tag_of: a plain object property tagged like a method. The tag only maps a missed function's range to its body,
     # and V8's ranges of functions cover the function value, never a property around it
     'src/ast\.rs:.*: replace match guard p\.method \|\| p\.kind != PropertyKind::Init with true in Builder<.a>::tag_of$',

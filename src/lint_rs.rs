@@ -1,13 +1,12 @@
 //! The lint of Rust sources: the sinks (external operations through the standard library, HTTP crates and the escape
-//! hatches), the `// pawtrail:` annotations left from before the snapshot (the same comments as in JavaScript, read for
-//! `pawtrail snapshot import`) and the test code inside the source files (`#[cfg(test)]` and `#[test]` items, whose
+//! hatches) and the test code inside the source files (`#[cfg(test)]` and `#[test]` items, whose
 //! operations are the tests', not the tool's).
 //!
 //! Names are resolved through the `use` declarations of the file (`use std::fs;` then `fs::write`, `use std::process::Command`
 //! then `Command::new`); like the JavaScript lint, it reads each file on its own, without types: a function passed around
 //! or a trait method on a value is not seen, which is why the run is recorded too.
 
-use crate::lint::{annotations_of, Annotation, Issue, Sink};
+use crate::lint::{Issue, Sink};
 use proc_macro2::Span;
 use std::collections::HashMap;
 use syn::spanned::Spanned;
@@ -15,7 +14,6 @@ use syn::visit::{self, Visit};
 
 pub struct RustLint {
     pub sinks: Vec<Sink>,
-    pub annotations: Vec<Annotation>,
     pub issues: Vec<Issue>,
     /// First and last line of each test item
     pub test_code: Vec<(usize, usize)>,
@@ -179,20 +177,10 @@ struct Collect<'u> {
     uses: &'u Uses,
     sinks: Vec<(usize, &'static str, String)>,
     test_code: Vec<(usize, usize)>,
-    /// line -> (end line, end column) of the largest node that starts there
-    ends: HashMap<usize, (usize, usize)>,
     in_test: usize,
 }
 
 impl Collect<'_> {
-    fn node(&mut self, span: Span) {
-        let (s, e) = (span.start(), span.end());
-        let cur = self.ends.entry(s.line).or_insert((e.line, e.column));
-        if (e.line, e.column) > *cur {
-            *cur = (e.line, e.column);
-        }
-    }
-
     fn test_item(&mut self, attrs: &[syn::Attribute], span: Span) -> bool {
         if is_test_attr(attrs) {
             // From the attribute on; the outermost only
@@ -209,7 +197,6 @@ impl Collect<'_> {
 
 impl<'ast> Visit<'ast> for Collect<'_> {
     fn visit_item(&mut self, i: &'ast syn::Item) {
-        self.node(i.span());
         if let syn::Item::ForeignMod(m) = i {
             if self.in_test == 0 {
                 self.sinks.push((
@@ -232,26 +219,10 @@ impl<'ast> Visit<'ast> for Collect<'_> {
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
-        self.node(f.span());
         let test = self.test_item(&f.attrs, f.span());
         self.in_test += test as usize;
         visit::visit_impl_item_fn(self, f);
         self.in_test -= test as usize;
-    }
-
-    fn visit_stmt(&mut self, s: &'ast syn::Stmt) {
-        self.node(s.span());
-        visit::visit_stmt(self, s);
-    }
-
-    fn visit_expr(&mut self, e: &'ast syn::Expr) {
-        self.node(e.span());
-        visit::visit_expr(self, e);
-    }
-
-    fn visit_local(&mut self, l: &'ast syn::Local) {
-        self.node(l.span());
-        visit::visit_local(self, l);
     }
 
     fn visit_expr_path(&mut self, p: &'ast syn::ExprPath) {
@@ -277,7 +248,7 @@ pub fn lint_file(file: &str, text: &str) -> RustLint {
         Err(e) => {
             let line = e.span().start().line;
             issues.push(Issue { file: file.into(), line, message: format!("cannot parse: {e}") });
-            return RustLint { sinks: vec![], annotations: vec![], issues, test_code: vec![] };
+            return RustLint { sinks: vec![], issues, test_code: vec![] };
         }
     };
     let mut uses = Uses::default();
@@ -289,15 +260,10 @@ pub fn lint_file(file: &str, text: &str) -> RustLint {
         }
     }
     UseVisitor(&mut uses).visit_file(&parsed);
-    let mut c = Collect { uses: &uses, sinks: vec![], test_code: vec![], ends: HashMap::new(), in_test: 0 };
+    let mut c = Collect { uses: &uses, sinks: vec![], test_code: vec![], in_test: 0 };
     c.visit_file(&parsed);
     let sinks: Vec<Sink> = c.sinks.into_iter().map(|(line, kind, api)| Sink { file: file.into(), line, kind, api }).collect();
-    let ends: HashMap<usize, usize> = c.ends.into_iter().map(|(l, (e, _))| (l, e)).collect();
-    // The annotations (read only for `pawtrail snapshot import`), outside test code
-    let in_test = |line: usize| c.test_code.iter().any(|&(a, b)| line >= a && line <= b);
-    let (annotations, _) = annotations_of(file, text, &ends);
-    let annotations: Vec<Annotation> = annotations.into_iter().filter(|a| !in_test(a.line)).collect();
-    RustLint { sinks, annotations, issues, test_code: c.test_code }
+    RustLint { sinks, issues, test_code: c.test_code }
 }
 
 #[cfg(test)]
@@ -315,7 +281,6 @@ fn f(p: &str) {
     let mut f = File::create(p).unwrap();
     f.write_all(b"x").unwrap();
     std::fs::read_to_string(p).unwrap();
-    // pawtrail: exec git -- runs git
     Cmd::new("git")
         .arg("status")
         .status()
@@ -343,15 +308,13 @@ mod tests {
             [
                 "6 fs.write std::fs::write",
                 "7 fs.write std::fs::File::create",
-                "11 exec std::process::Command::new",
-                "15 net std::net::TcpStream::connect",
-                "16 dynamic libc::syscall",
-                "19 dynamic extern \"C\"",
+                "10 exec std::process::Command::new",
+                "14 net std::net::TcpStream::connect",
+                "15 dynamic libc::syscall",
+                "18 dynamic extern \"C\"",
             ]
         );
-        // (annotations are only read, for `pawtrail snapshot import`: a sink needs none)
-        assert_eq!(r.annotations.iter().map(|a| (a.line, a.start, a.end)).collect::<Vec<_>>(), [(10, 11, 14)]);
         assert!(r.issues.is_empty(), "{:?}", r.issues);
-        assert_eq!(r.test_code, [(23, 29)]);
+        assert_eq!(r.test_code, [(22, 28)]);
     }
 }

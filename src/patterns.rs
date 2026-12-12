@@ -1,4 +1,4 @@
-//! Target patterns of pawtrail annotations and of the policy in pawtrail.json.
+//! Target patterns of the snapshot and of the policy in pawtrail.json.
 //!
 //! fs.write: paths. `*` matches within one path segment, `**` any number of segments; `dir/**` also matches `dir` itself.
 //! net:      `host:port` or `unix:/path`. `*` matches anything.

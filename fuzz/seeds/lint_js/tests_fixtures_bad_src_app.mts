@@ -3,7 +3,6 @@ import os from 'node:os';
 import path from 'node:path';
 
 export function save(dir: string, name: string, text: string): void {
-  // pawtrail: fs.write {out}/only-here/** -- writes the output file
   fs.writeFileSync(path.join(dir, name), text);
 }
 

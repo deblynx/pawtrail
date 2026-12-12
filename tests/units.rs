@@ -1,4 +1,4 @@
-//! The parts on their own: patterns, stacks, strace, annotations, lint, coverage, classification and the reports
+//! The parts on their own: patterns, stacks, strace, lint, coverage, classification and the reports
 
 mod common;
 
@@ -6,7 +6,7 @@ use common::TempDir;
 use pawtrail::classify::classify;
 use pawtrail::coverage::{collect_coverage, line_ranges, Counts, FileCoverage, Missed};
 use pawtrail::lang::Lang;
-use pawtrail::lint::{lint_file, parse_annotation_text, LintResult, Sink};
+use pawtrail::lint::{lint_file, LintResult, Sink};
 use pawtrail::patterns::{matches, Vars};
 use pawtrail::report;
 use pawtrail::stack::{package_of, parse_stack};
@@ -148,12 +148,11 @@ async fn f() { std::fs::write("f", "x").unwrap(); }
     let l = pawtrail::lint_rs::lint_file("/r/src/a.rs", src);
     let lines: Vec<usize> = l.sinks.iter().map(|s| s.line).collect();
     assert_eq!(lines, [3, 5], "the sinks outside test code");
-    assert!(l.issues.is_empty(), "a sink needs no annotation: {:?}", l.issues);
+    assert!(l.issues.is_empty(), "{:?}", l.issues);
 }
 
 /// The same, nested: negations of all and any, an impl compiled for tests only; and what comes after test code is not
-/// (an extern block after a test is a sink); annotations in test code are not read, outside they are (for `pawtrail
-/// snapshot import`), and a malformed one is left out
+/// (an extern block after a test is a sink)
 #[test]
 fn rust_test_code_nested_and_what_follows_it() {
     let src = r#"
@@ -166,21 +165,15 @@ struct S;
 impl S { fn i() { std::fs::write("i", "x").unwrap(); } }
 #[test]
 fn t() {
-    // pawtrail: fs.write {tmp}/**
     std::fs::write("t", "x").unwrap();
 }
 extern "C" {}
-// pawtrail: fs.write {tmp}/**
 fn k() { std::fs::write("k", "x").unwrap(); }
 "#;
     let l = pawtrail::lint_rs::lint_file("/r/src/a.rs", src);
     let sinks: Vec<(usize, &str)> = l.sinks.iter().map(|s| (s.line, s.api.as_str())).collect();
-    assert_eq!(sinks, [(14, "extern \"C\""), (16, "std::fs::write")], "the sinks outside test code");
+    assert_eq!(sinks, [(13, "extern \"C\""), (14, "std::fs::write")], "the sinks outside test code");
     assert!(l.issues.is_empty(), "{:?}", l.issues);
-    assert!(l.annotations.is_empty(), "the one in test code, and one without a reason: {:?}", l.annotations);
-    let src = src.replace("// pawtrail: fs.write {tmp}/**\nfn k", "// pawtrail: fs.write {tmp}/** -- k's\nfn k");
-    let l = pawtrail::lint_rs::lint_file("/r/src/a.rs", &src);
-    assert_eq!(l.annotations.iter().map(|a| (a.line, a.reason.as_str())).collect::<Vec<_>>(), [(15, "k's")]);
 }
 
 #[test]
@@ -266,25 +259,6 @@ fn secrets_in_call_arguments_are_masked() {
 }
 
 #[test]
-fn annotation_text() {
-    let p = parse_annotation_text(" fs.write {tmp}/**, {home}/.x -- why").unwrap();
-    assert_eq!((p.kind.as_str(), p.patterns, p.reason.as_str()), ("fs.write", vec!["{tmp}/**".to_string(), "{home}/.x".into()], "why"));
-    let p = parse_annotation_text(" dynamic -- loads a plugin").unwrap();
-    assert_eq!((p.kind.as_str(), p.patterns.len(), p.reason.as_str()), ("dynamic", 0, "loads a plugin"));
-    let err = |t: &str| parse_annotation_text(t).err().unwrap();
-    assert!(err(" fs.write {tmp}/**").contains("reason is missing"));
-    assert!(err(" disk {tmp} -- x").contains("unknown kind"));
-    assert!(err(" net -- x").contains("needs target patterns"));
-    // The first " -- " ends the patterns: a pattern written as "--" is that separator (found by the property test
-    // annotations_parse_back, whose generator made one); later ones stay in the reason
-    assert!(err(" fs.write -- -- a)").contains("needs target patterns"));
-    let p = parse_annotation_text(" fs.write a, -- -- b").unwrap();
-    assert_eq!((p.patterns, p.reason.as_str()), (vec!["a".to_string()], "-- b"));
-    let p = parse_annotation_text(" net * -- why -- and how").unwrap();
-    assert_eq!(p.reason, "why -- and how");
-}
-
-#[test]
 fn lint_finds_sinks_through_every_kind_of_import_and_only_those() {
     let src = r#"
 import fs, { writeFileSync as w, readFileSync } from 'node:fs';
@@ -310,7 +284,7 @@ eval('1');
 new Function('return 1');
 import(name);
 "#;
-    let (sinks, _, issues) = lint_file("/r/x.mts", src);
+    let sinks = lint_file("/r/x.mts", src);
     let got: Vec<String> = sinks.iter().map(|s| format!("{} {} {}", s.line, s.kind, s.api)).collect();
     assert_eq!(
         got,
@@ -327,49 +301,6 @@ import(name);
             "23 dynamic import(computed)",
         ]
     );
-    assert!(issues.is_empty(), "a sink needs no annotation: {issues:?}");
-}
-
-#[test]
-fn lint_annotations_cover_the_next_statement_or_their_own_line() {
-    let src = "import fs from 'node:fs';
-// pawtrail: fs.write {tmp}/** -- covers the whole statement below
-fs.writeFileSync(
-  p,
-  fs.readFileSync(q),
-);
-fs.rmSync(p); // pawtrail: fs.write {tmp}/** -- trailing
-// pawtrail: net * -- nothing here connects
-fs.mkdirSync(p);
-// pawtrail: fs.write {tmp}/**
-fs.unlinkSync(p);
-";
-    let (_, annotations, issues) = lint_file("/r/x.mts", src);
-    // (read for `pawtrail snapshot import`; the one without a reason is left out, and nothing is a problem)
-    assert_eq!(annotations.iter().map(|a| (a.line, a.start, a.end)).collect::<Vec<_>>(), [(2, 3, 6), (7, 7, 7), (8, 9, 9)]);
-    assert!(issues.is_empty(), "{issues:?}");
-}
-
-/// An annotation on its own line covers the next code line's largest statement, over comments and blank lines between;
-/// with only comments after it, it covers nothing
-#[test]
-fn lint_annotations_skip_comments_and_take_the_largest_statement() {
-    let src = "import fs from 'node:fs';
-// pawtrail: fs.write {tmp}/** -- over the comments and the blank line
-// more words
-/* and more */
-
-fs.writeFileSync(p, 'x');
-// pawtrail: fs.write {tmp}/** -- the largest statement on the line, not the first
-f(); g(
-  1,
-  fs.rmSync(p));
-// pawtrail: fs.write {tmp}/** -- nothing after it
-// the end
-";
-    let (_, annotations, issues) = lint_file("/r/x.mts", src);
-    assert_eq!(annotations.iter().map(|a| (a.line, a.start, a.end)).collect::<Vec<_>>(), [(2, 6, 6), (7, 8, 10), (11, 14, 14)]);
-    assert!(issues.is_empty(), "{issues:?}");
 }
 
 fn file_url(p: &str) -> String {
@@ -717,7 +648,7 @@ fn comment_a_short_summary_with_a_marker_failures_first() {
     let captures = vec![
         Capture {
             source: "js",
-            rule: Some("new"),
+            rule: Some("sandbox-denied"),
             kind: "net".into(),
             ops: strings(&["fetch"]),
             site: Some("src/a.mts#f".into()),
@@ -846,12 +777,19 @@ fn reports_list_what_never_ran_and_the_exclusions_in_both_languages() {
 
     // Too long for a comment: cut, with a pointer to report.html
     let many: Vec<Finding> = (0..2000)
-        .map(|i| Finding { rule: "unannotated", fail: true, kind: Some("net".into()), targets: vec![format!("10.0.0.{i}:80")], count: 1, ..Default::default() })
+        .map(|i| Finding {
+            rule: "sandbox-denied",
+            fail: true,
+            kind: Some("net".into()),
+            targets: vec![format!("10.0.0.{i}:80")],
+            count: 1,
+            ..Default::default()
+        })
         .collect();
     let captures: Vec<Capture> = (0..2000)
         .map(|i| Capture {
             source: "js",
-            rule: Some("unannotated"),
+            rule: Some("sandbox-denied"),
             kind: "net".into(),
             ops: vec!["x".repeat(40)],
             site: Some(format!("src/f{i}.mts:1")),
@@ -1087,7 +1025,7 @@ fn lint_every_form_of_sink() {
     ];
     let mut wrong = vec![];
     for (src, want) in cases {
-        let (sinks, _, _) = lint_file("/r/src/a.mts", src);
+        let sinks = lint_file("/r/src/a.mts", src);
         let got: Vec<(&str, &str)> = sinks.iter().map(|s| (s.kind, s.api.as_str())).collect();
         if got != *want {
             wrong.push(format!("{src:?}\n  want {want:?}\n  got  {got:?}"));
@@ -1173,7 +1111,7 @@ fn reports_small_decisions() {
     assert!(en.contains("| An attempt the sandbox denied (EROFS) | net | `1.2.3.4:80` |  |"), "{en}");
     // the rows of the tool and of the test code
     let c = |basis: &str| Capture { source: "js", basis: basis.into(), kind: "fs.write".into(), ops: strings(&["writeFile"]), count: 1, ..Default::default() };
-    let both = report::comment_markdown("x", "/r", &s, &[], &[c("annotation src/a.mts:1"), c("allow.tests"), c("allow.tests")], None, None, Lang::En);
+    let both = report::comment_markdown("x", "/r", &s, &[], &[c(pawtrail::verify::BASIS_SNAPSHOT), c("allow.tests"), c("allow.tests")], None, None, Lang::En);
     assert!(both.contains("| Observed external operations | 3 (the tool: 1 rows, the test code: 2 rows) |"), "{both}");
     assert!(!both.contains("Stacks"), "{both}");
 }
@@ -1357,16 +1295,16 @@ fn variables_built_in_then_the_users() {
     }
 }
 
-/// The classification of code that never ran, by the rules in classify.rs, on the shapes the TypeScript corpus lacks: empty
+/// The classification of code that never ran, by the rules in classify.rs, range by range: empty
 /// functions of every form (exported, default, getters, methods), an arrow's expression body without its parameters,
 /// `delete`, calls inside a throw and after it, a `new` of an Error; and a range past the end of the text (coverage of an
 /// older version of the file) is clamped, not a crash
 #[test]
-fn classification_of_shapes_the_corpus_lacks() {
+fn classification_of_particular_shapes() {
     use pawtrail::coverage::Ignored;
     fn run(src: &str, missed: &[(&'static str, &str)], ignored: &[Vec<usize>], past_end: usize) -> (Vec<String>, Vec<String>) {
         let file = "/r/src/a.mts".to_string();
-        let (sinks, _, _) = lint_file(&file, src);
+        let sinks = lint_file(&file, src);
         let mut c = FileCoverage {
             file: file.clone(),
             lines: 0,
@@ -1433,8 +1371,8 @@ function t(x) {
 #[test]
 fn jsx_in_javascript_files() {
     for ext in ["js", "mjs", "cjs"] {
-        let (sinks, _, issues) = lint_file(&format!("/r/src/a.{ext}"), "import fs from 'fs';\nconst x = <div>{fs.rmSync('a')}</div>;\n");
-        assert_eq!(sinks.iter().map(|s| s.api.as_str()).collect::<Vec<_>>(), ["fs.rmSync"], "{ext}: {issues:?}");
+        let sinks = lint_file(&format!("/r/src/a.{ext}"), "import fs from 'fs';\nconst x = <div>{fs.rmSync('a')}</div>;\n");
+        assert_eq!(sinks.iter().map(|s| s.api.as_str()).collect::<Vec<_>>(), ["fs.rmSync"], "{ext}");
     }
 }
 
@@ -1442,7 +1380,7 @@ fn jsx_in_javascript_files() {
 /// (60,000 characters, with room for what CI adds) is cut, saying so, and one exactly that long is not
 #[test]
 fn comments_are_cut_at_their_limits() {
-    let fail = |target: String| Finding { rule: "unannotated", fail: true, kind: Some("net".into()), targets: vec![target], count: 1, ..Default::default() };
+    let fail = |target: String| Finding { rule: "sandbox-denied", fail: true, kind: Some("net".into()), targets: vec![target], count: 1, ..Default::default() };
     let many = |n: usize| -> Vec<Finding> { (0..n).map(|i| fail(format!("10.0.0.{i}:80"))).collect() };
     let comment = |f: &[Finding]| report::comment_markdown("x", "/r", &summary(), f, &[], None, None, Lang::En);
     assert!(!comment(&many(40)).contains("more (see report.html)"));
@@ -1455,21 +1393,12 @@ fn comments_are_cut_at_their_limits() {
     assert!(comment(&[fail("x".repeat(n + 1))]).contains("cut: too long"));
 }
 
-/// A Rust annotation on its own line covers the largest item that starts on the next line, also a second item there
-#[test]
-fn rust_annotations_cover_the_largest_item_on_the_line() {
-    let src = "// pawtrail: fs.write {tmp}/** -- r\nfn a() {} fn b() {\n    std::fs::write(\"x\", \"y\").unwrap();\n}\n";
-    let l = pawtrail::lint_rs::lint_file("/r/src/a.rs", src);
-    assert_eq!(l.annotations.iter().map(|a| (a.start, a.end)).collect::<Vec<_>>(), [(2, 4)]);
-    assert!(l.issues.is_empty(), "{:?}", l.issues.iter().map(|i| &i.message).collect::<Vec<_>>());
-}
-
 /// The manifest shows the test command with its secrets masked, as the reports do, and compares it by the hash of the
 /// command as configured: a changed secret is a changed command, though both read `<secret>`
 #[test]
 fn the_manifest_masks_the_command_and_compares_its_hash() {
     use pawtrail::manifest::{compare, inputs, Manifest, Mode};
-    let lint = LintResult { files: vec![], sinks: vec![], annotations: vec![], issues: vec![], test_code: vec![] };
+    let lint = LintResult { files: vec![], sinks: vec![], issues: vec![], test_code: vec![] };
     let argv = |pw: &str| ["node", "--test", "--password", pw].map(String::from).to_vec();
     let a = inputs("/nonexistent", &argv("hunter2a"), &lint, &[]);
     assert_eq!(a.command, ["node", "--test", "--password", "<secret>"]);

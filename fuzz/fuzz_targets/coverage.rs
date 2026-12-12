@@ -20,8 +20,8 @@ fuzz_target!(|data: &[u8]| {
         assert!(c.covered <= c.lines, "{c:?}");
         assert!(c.functions.covered <= c.functions.total && c.branches.covered <= c.branches.total, "{c:?}");
     }
-    let (sinks, annotations, issues) = pawtrail::lint::lint_file(&file, source);
-    let lint = pawtrail::lint::LintResult { files: vec![file.clone()], sinks, annotations, issues, ..Default::default() };
+    let sinks = pawtrail::lint::lint_file(&file, source);
+    let lint = pawtrail::lint::LintResult { files: vec![file.clone()], sinks, ..Default::default() };
     let texts = HashMap::from([(file, source.to_string())]);
     pawtrail::classify::classify(&mut cov, &lint, &texts);
 });

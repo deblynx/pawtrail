@@ -519,7 +519,7 @@ fn verify_fails_without_the_records() {
 fn lint_json_lists_the_sinks() {
     let root = format!("{}/tests/fixtures/bad", common::root());
     let r = Command::new(env!("CARGO_BIN_EXE_pawtrail")).env_remove("PAWTRAIL_LANG").args(["lint", &root, "--json"]).output().unwrap();
-    assert_eq!(r.status.code(), Some(0), "a sink needs no annotation");
+    assert_eq!(r.status.code(), Some(0), "sinks are listed, not failures");
     let v: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
     let lines: Vec<&Value> = v["sinks"].as_array().unwrap().iter().map(|s| &s["line"]).collect();
     assert_eq!(lines, [6, 11]);
@@ -538,9 +538,7 @@ fn mistakes_in_pawtrail_json_are_reported() {
         (r#"{"command": ["true"], "allow": []}"#, "allow must be an object"),
         (r#"{"command": ["true"], "allow": {"other": {}}}"#, "unknown field \"allow.other\""),
         (r#"{"command": ["true"], "allow": {"tests": {"fs.read": []}}}"#, "allow.tests: unknown kind \"fs.read\""),
-        (r#"{"command": ["true"], "allow": {"dependencies": {"x": {"net": ["*"]}}}}"#, "allow.dependencies is now part of the snapshot (pawtrail.snap)"),
-        (r#"{"command": ["true"], "allow": {"runtime": {}}}"#, "allow.runtime is now part of the snapshot"),
-        (r#"{"command": ["true"], "allow": {"unhooked": {}}}"#, "allow.unhooked is now part of the snapshot"),
+        (r#"{"command": ["true"], "allow": {"runtime": {}}}"#, "unknown field \"allow.runtime\""),
         (r#"{"command": ["true"], "snapshot": []}"#, "snapshot must be an object"),
         (r#"{"command": ["true"], "snapshot": {"rules": []}}"#, "unknown field \"snapshot.rules\""),
         (r#"{"command": ["true"], "snapshot": {"generalize": [["a"]]}}"#, "snapshot.generalize must be a list of [regex, replacement]"),
@@ -616,21 +614,12 @@ fn the_command_line_and_its_exit_codes() {
     let (code, text) = pawtrail(&["lint", &format!("{fixtures}/bad")]);
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("lint: 1 file(s), 2 external operation call(s), 0 problem(s)"), "{text}");
-    // Annotations left from before the snapshot: not used, and lint says how to move them
-    let project = TempDir::new("pawtrail-vars-");
-    std::fs::create_dir(project.path("src")).unwrap();
-    std::fs::write(project.path("src/a.mts"), "import fs from 'node:fs';\n// pawtrail: fs.write {nowhere}/** -- x\nfs.writeFileSync('a', 'b');\n").unwrap();
-    std::fs::write(project.path("pawtrail.json"), r#"{ "sources": ["src"], "command": ["true"] }"#).unwrap();
-    let (code, text) = pawtrail(&["lint", &project.0]);
-    assert_eq!(code, Some(0), "{text}");
-    assert!(text.contains("1 `// pawtrail:` annotation(s): no longer used; `pawtrail snapshot import`"), "{text}");
     // the options of accept and prune are theirs
     for (args, want) in [
         (&["verify", ".", "--all"][..], "unknown option --all"),
         (&["prune", ".", "--as", "x"], "unknown option --as"),
         (&["accept", ".", "--reason"], "--reason needs a value"),
         (&["accept", ".", "--all", "1"], "--all or numbers, not both"),
-        (&["snapshot", "export"], "the only subcommand is import"),
     ] {
         let (code, text) = pawtrail(args);
         assert_eq!(code, Some(2), "{args:?}: {text}");
@@ -640,7 +629,7 @@ fn the_command_line_and_its_exit_codes() {
 
 /// The loop of a snapshot, on records made by hand: verify finds a new operation and numbers it; review lists it; accept
 /// adds it (checking --as against the targets seen) and verifies again; numbers from before a change of the snapshot are
-/// refused; prune removes an unused entry; snapshot import carries the annotations' reasons to the entries
+/// refused; prune removes an unused entry
 /// accept and prune change pawtrail.snap only when the records of the run are there and whole, so that the verify after
 /// the change can be made: a report downloaded without its records, a missing or broken strace log or exit code, or a
 /// wrong argument leaves the snapshot as it was (and the same report can be used again)
@@ -773,7 +762,7 @@ fn accept_and_prune_change_nothing_without_whole_records() {
 fn the_snapshot_is_reviewed_and_changed_on_the_command_line() {
     let project = TempDir::new("pawtrail-snap-");
     std::fs::create_dir(project.path("src")).unwrap();
-    let src = "import fs from 'node:fs';\n\nexport function save(dir: string): void {\n  // pawtrail: fs.write {tmp}/** -- writes the output\n  fs.writeFileSync(dir + '/a.txt', 'x');\n}\n\nexport function load(): void {\n  // pawtrail: exec git -- never run by the tests\n  require('node:child_process').spawnSync('git');\n}\n";
+    let src = "import fs from 'node:fs';\n\nexport function save(dir: string): void {\n  fs.writeFileSync(dir + '/a.txt', 'x');\n}\n\nexport function load(): void {\n  require('node:child_process').spawnSync('git');\n}\n";
     std::fs::write(project.path("src/a.mts"), src).unwrap();
     std::fs::write(project.path("pawtrail.json"), r#"{ "sources": ["src"], "tests": ["test"], "command": ["true"] }"#).unwrap();
     let out = TempDir::new("pawtrail-out-");
@@ -784,7 +773,7 @@ fn the_snapshot_is_reviewed_and_changed_on_the_command_line() {
     let tmp = pawtrail::verify::canon(&run_paths(&out.0).tmp);
     let record = serde_json::json!({
         "seq": 1, "pid": 1, "kind": "fs.write", "op": "writeFile", "target": format!("{tmp}/out/a.txt"), "test": "saves",
-        "stack": format!("    at save (file://{}:5:6)", project.path("src/a.mts")),
+        "stack": format!("    at save (file://{}:4:6)", project.path("src/a.mts")),
     });
     std::fs::write(out.path("hook/1.jsonl"), format!("{}\n{record}\n", serde_json::json!({ "seq": 0, "pid": 1, "kind": "start" }))).unwrap();
     common::seal(&out.0);
@@ -797,7 +786,7 @@ fn the_snapshot_is_reviewed_and_changed_on_the_command_line() {
 
     let (code, text) = cmd(&["verify"]);
     assert_eq!(code, Some(1), "{text}");
-    assert!(text.contains("| 1 | `src/a.mts#save` (src/a.mts:5) | fs.write |  | `{tmp}/out/a.txt` |"), "{text}");
+    assert!(text.contains("| 1 | `src/a.mts#save` (src/a.mts:4) | fs.write |  | `{tmp}/out/a.txt` |"), "{text}");
     let (code, text) = cmd(&["review"]);
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("  src/a.mts#save    function save(dir: string): void\n    [1] fs.write {tmp}/out/a.txt  (1 time)"), "{text}");
@@ -824,20 +813,10 @@ fn the_snapshot_is_reviewed_and_changed_on_the_command_line() {
     );
     let (code, text) = cmd(&["accept", "1"]);
     assert_eq!((code, text.contains("1 is not a new operation")), (Some(2), true), "{text}");
-    // import: the reason of load's annotation goes to its entry; save's entry has one already
-    let (code, text) = cmd(&["snapshot", "import"]);
-    assert_eq!(code, Some(0), "{text}");
-    assert!(text.contains("snapshot import: 2 annotation(s) read; 2 of 2 entries have a reason"), "{text}");
-    assert!(snap().contains("{\"site\":\"src/a.mts#load\",\"kind\":\"exec\",\"target\":\"git\",\"reason\":\"never run by the tests\"}"), "{}", snap());
-    // (import changed the snapshot: verify again for numbers)
-    cmd(&["verify"]);
     let (code, text) = cmd(&["prune", "--all"]);
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("prune: 1 entry removed from pawtrail.snap"), "{text}");
     assert!(!snap().contains("load"), "{}", snap());
-    // an annotation no entry came from is listed
-    let (_, text) = cmd(&["snapshot", "import"]);
-    assert!(text.contains("src/a.mts:9: exec git -- never run by the tests"), "{text}");
 }
 
 /// Coverage below its floor: the failure, and where (the CI log is often all one has), in either language

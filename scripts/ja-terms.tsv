@@ -5,7 +5,6 @@ site	発生箇所
 via	経由(コードや設定では `via`)
 snapshot	スナップショット
 the snapshot file `pawtrail.snap`	スナップショットファイル `pawtrail.snap`
-annotation (the comments the snapshot replaced)	注釈
 a new operation	新しい操作
 an unused entry	使われなかった項目
 an entry used (in a run)	使われた項目

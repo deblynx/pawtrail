@@ -1,4 +1,4 @@
-//! The command line: pawtrail <lint|run|verify|review|accept|prune|snapshot import> [dir] [options]
+//! The command line: pawtrail <lint|run|verify|review|accept|prune> [dir] [options]
 
 use crate::lang::Lang;
 use crate::manifest::{self, Manifest, RunFacts};
@@ -21,8 +21,6 @@ const USAGE: &str = "usage: pawtrail <command> [dir] [options]
                      --as <pattern>    the entry's target pattern, instead of the one made from the targets seen
                      --reason <text>   why the tool does it (kept in the entry)
   prune <n>...     remove the numbered unused entries from the snapshot, then verify again (--all: every one)
-  snapshot import  carry the reasons of `// pawtrail:` annotations to the snapshot's entries (once, when moving
-                   from annotations to a snapshot; see docs/snapshots.md)
 
 dir is the directory with pawtrail.json (default: the current directory).
 --out is where the records and the report go (default: <dir>/.pawtrail).
@@ -45,26 +43,11 @@ fn choose_lang(arg: Option<&str>) -> Result<Lang> {
     }
 }
 
-fn print_lint(r: &lint::LintResult, root: &str, lang: Lang) {
+fn print_lint(r: &lint::LintResult, root: &str) {
     for i in &r.issues {
         println!("{}:{}: {}", util::relative(root, &i.file), i.line, i.message);
     }
     println!("lint: {} file(s), {} external operation call(s), {} problem(s)", r.files.len(), r.sinks.len(), r.issues.len());
-    if !r.annotations.is_empty() {
-        println!(
-            "{}",
-            match lang {
-                Lang::En => format!(
-                    "lint: {} `// pawtrail:` annotation(s): no longer used; `pawtrail snapshot import` carries their reasons to {SNAPSHOT_FILE}, then remove them (docs/snapshots.md)",
-                    r.annotations.len()
-                ),
-                Lang::Ja => format!(
-                    "lint: `// pawtrail:` 注釈 {} 件: もう使いません。`pawtrail snapshot import` で理由を {SNAPSHOT_FILE} に移してから消してください(docs/snapshots.md)",
-                    r.annotations.len()
-                ),
-            }
-        );
-    }
 }
 
 /// The snapshot file's text ("" when there is none yet)
@@ -197,27 +180,6 @@ fn review(findings: &[Value], lang: Lang) {
     );
 }
 
-/// `pawtrail snapshot import`: each annotation's reason to the entries of the function it is in (of its kind, without a
-/// reason yet); returns the annotations no entry came from
-fn import_annotations(snap: &mut Snapshot, l: &lint::LintResult, root: &str) -> Vec<String> {
-    let mut sites = crate::sites::SiteCache::default();
-    let mut lonely = vec![];
-    for a in &l.annotations {
-        let site = sites.site(&a.file, &util::relative(root, &a.file), a.start);
-        let mut found = false;
-        for e in snap.entries.iter_mut().filter(|e| e.site == site && e.kind == a.kind) {
-            found = true;
-            if e.reason.is_none() && !a.reason.is_empty() {
-                e.reason = Some(a.reason.clone());
-            }
-        }
-        if !found {
-            lonely.push(format!("{}:{}: {} {} -- {}", util::relative(root, &a.file), a.line, a.kind, a.patterns.join(" "), a.reason));
-        }
-    }
-    lonely
-}
-
 fn write(path: &str, text: &str) -> Result<()> {
     // The records and the reports, in the directories given with --out and --report
     std::fs::write(path, text).map_err(|e| anyhow::anyhow!("{path}: {e}"))
@@ -241,12 +203,6 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
         return Ok(0);
     }
     let mut rest = argv.iter().skip(1).peekable();
-    if cmd == "snapshot" {
-        match rest.next().map(String::as_str) {
-            Some("import") => cmd = "snapshot import".into(),
-            _ => bail!("snapshot: the only subcommand is import\n\n{USAGE}"),
-        }
-    }
     let mut dir = ".".to_string();
     let mut out: Option<String> = None;
     let mut report_dir: Option<String> = None;
@@ -302,7 +258,7 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
             dir = a.clone();
         }
     }
-    if !["lint", "run", "verify", "review", "accept", "prune", "snapshot import"].contains(&cmd.as_str()) {
+    if !["lint", "run", "verify", "review", "accept", "prune"].contains(&cmd.as_str()) {
         bail!("unknown command {cmd}\n\n{USAGE}");
     }
     if all && !numbers.is_empty() {
@@ -418,42 +374,11 @@ fn main_inner(argv: Vec<String>) -> Result<i32> {
     }
     let vars = verify::default_vars(&config, &pj.tmp, &pj.coverage)?;
     let l = lint::lint(&config.root, &config.sources)?;
-    if cmd == "snapshot import" {
-        let lonely = import_annotations(&mut snapshot, &l, &config.root);
-        snap_text = snapshot.to_text();
-        write(&snap_path, &snap_text)?;
-        let with_reason = snapshot.entries.iter().filter(|e| e.reason.is_some()).count();
-        println!(
-            "{}",
-            match lang {
-                Lang::En =>
-                    format!("snapshot import: {} annotation(s) read; {with_reason} of {} entries have a reason", l.annotations.len(), snapshot.entries.len()),
-                Lang::Ja => format!(
-                    "snapshot import: 注釈 {} 件を読みました。項目 {} 件のうち理由のあるもの {with_reason} 件",
-                    l.annotations.len(),
-                    snapshot.entries.len()
-                ),
-            }
-        );
-        if !lonely.is_empty() {
-            println!(
-                "{}",
-                lang.pick(
-                    "Annotations no entry came from (the tests never made their operation: a test is missing, or the code is dead):",
-                    "どの項目にもならなかった注釈(その操作をテストが一度もしなかった: テストが足りないか、使われないコード):",
-                )
-            );
-            for x in lonely {
-                println!("  {x}");
-            }
-        }
-        return Ok(0);
-    }
     if json {
         println!("{}", serde_json::to_string_pretty(&l)?);
         return Ok(if l.issues.is_empty() { 0 } else { 1 });
     }
-    print_lint(&l, &config.root, lang);
+    print_lint(&l, &config.root);
     if cmd == "lint" {
         return Ok(if l.issues.is_empty() { 0 } else { 1 });
     }

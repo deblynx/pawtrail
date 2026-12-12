@@ -1,9 +1,7 @@
-//! Static part: finds the external-operation sinks in the source (the report shows the sinks of functions with no entry in
-//! the snapshot). It also reads the `// pawtrail:` annotations that came before the snapshot, for `pawtrail snapshot
-//! import`; a malformed one is left out.
+//! Static part: finds the external operation calls in the source (the report shows those of functions with no entry in
+//! the snapshot).
 
-use crate::ast::{self, build_tree, line_starts};
-use crate::patterns::{is_kind, KINDS};
+use crate::ast::{self, line_starts};
 use crate::util;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
@@ -14,19 +12,6 @@ use regex::Regex;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
-
-#[derive(Serialize, Clone, Debug)]
-pub struct Annotation {
-    pub file: String,
-    /// Line of the comment (1-based)
-    pub line: usize,
-    pub kind: String,
-    pub patterns: Vec<String>,
-    pub reason: String,
-    /// Lines of the statement the annotation covers
-    pub start: usize,
-    pub end: usize,
-}
 
 #[derive(Serialize, Clone, Debug)]
 pub struct Sink {
@@ -47,7 +32,6 @@ pub struct Issue {
 pub struct LintResult {
     pub files: Vec<String>,
     pub sinks: Vec<Sink>,
-    pub annotations: Vec<Annotation>,
     pub issues: Vec<Issue>,
     /// Test code inside source files (Rust `#[cfg(test)]` and `#[test]` items): file, first and last line
     #[serde(skip)]
@@ -109,41 +93,11 @@ fn module_name(spec: &str) -> Option<String> {
     MODULES.contains(&m).then(|| m.to_string())
 }
 
-pub struct Parsed {
-    pub kind: String,
-    pub patterns: Vec<String>,
-    pub reason: String,
-}
-
-pub fn parse_annotation_text(text: &str) -> Result<Parsed, String> {
-    let mut parts = text.split(" -- ");
-    let spec = parts.next().unwrap_or("");
-    let reason = util::js_trim(&parts.collect::<Vec<_>>().join(" -- ")).to_string();
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let m = RE.get_or_init(|| Regex::new(r"^\s*(\S+)\s*(.*)$").unwrap()).captures(spec).ok_or("pawtrail: the kind is missing")?;
-    let kind = m[1].to_string();
-    if !is_kind(&kind) {
-        return Err(format!("pawtrail: unknown kind \"{kind}\" (one of {})", KINDS.join(", ")));
-    }
-    let patterns: Vec<String> = m[2].split(',').map(|p| util::js_trim(p).to_string()).filter(|p| !p.is_empty()).collect();
-    if reason.is_empty() {
-        return Err("pawtrail: the reason is missing (write it after \" -- \")".into());
-    }
-    if kind != "dynamic" && patterns.is_empty() {
-        return Err(format!("pawtrail: {kind} needs target patterns"));
-    }
-    Ok(Parsed { kind, patterns, reason })
-}
-
 macro_rules! re {
     ($s:expr) => {{
         static RE: OnceLock<Regex> = OnceLock::new();
         RE.get_or_init(|| Regex::new($s).unwrap())
     }};
-}
-
-fn is_comment_only(l: &str) -> bool {
-    re!(r"^\s*(//|/\*|\*)").is_match(l) || l.trim().is_empty()
 }
 
 /// Bindings of the sink modules: `import fs from 'node:fs'`, `const { spawn } = require('child_process')`, ...
@@ -403,84 +357,10 @@ impl<'a> Visit<'a> for Refs<'a, '_> {
     fn visit_ts_interface_declaration(&mut self, _it: &TSInterfaceDeclaration<'a>) {}
 }
 
-/// The pawtrail annotations of a file (any language with `//` or `/* */` comments). `ends` gives, for a line, the last
-/// line of the largest syntax node that starts on it: an annotation on its own line covers that node on the next code line
-pub fn annotations_of(file: &str, text: &str, ends: &HashMap<usize, usize>) -> (Vec<Annotation>, Vec<Issue>) {
-    let mut annotations = vec![];
-    let mut issues = vec![];
-    let lines: Vec<&str> = text.split('\n').collect();
-    let ann = re!(r"pawtrail:(.*)$");
-    for (i, l) in lines.iter().enumerate() {
-        let Some(m) = ann.captures(l) else { continue };
-        let whole = m.get(0).unwrap();
-        let before = &l[..whole.start()];
-        if !re!(r"(//|/\*|^\s*\*)\s*$").is_match(before) {
-            continue; // "pawtrail:" inside a string or in prose
-        }
-        let spec = re!(r"\*/\s*$").replace(&m[1], "");
-        let parsed = match parse_annotation_text(&spec) {
-            Ok(p) => p,
-            Err(message) => {
-                issues.push(Issue { file: file.into(), line: i + 1, message });
-                continue;
-            }
-        };
-        let code = re!(r"(//|/\*)\s*$").replace(before, "");
-        let (start, end) = if !is_comment_only(&code) {
-            (i + 1, i + 1) // trailing comment: covers its own line
-        } else {
-            // from the annotation's own line (a comment) over the comments and blank lines after it
-            let mut j = i;
-            while j < lines.len() && is_comment_only(lines[j]) {
-                j += 1;
-            }
-            (j + 1, ends.get(&(j + 1)).copied().unwrap_or(j + 1))
-        };
-        annotations.push(Annotation { file: file.into(), line: i + 1, kind: parsed.kind, patterns: parsed.patterns, reason: parsed.reason, start, end });
-    }
-
-    (annotations, issues)
-}
-
-pub fn lint_file(file: &str, text: &str) -> (Vec<Sink>, Vec<Annotation>, Vec<Issue>) {
+pub fn lint_file(file: &str, text: &str) -> Vec<Sink> {
     let mut sinks = vec![];
-    let mut annotations = vec![];
-    let issues = vec![];
     let starts = line_starts(text);
     let line_of = |off: usize| starts.partition_point(|&s| s <= off);
-
-    // --- annotations ---
-    // The largest node starting on each line: an annotation on its own line covers the statement that starts on the next
-    // code line
-    let tree = build_tree(file, text);
-    let mut start_node: HashMap<usize, (usize, usize)> = HashMap::new();
-    let mut order: Vec<usize> = vec![];
-    fn walk(tree: &ast::Tree, i: usize, order: &mut Vec<usize>) {
-        order.push(i);
-        for &c in &tree.nodes[i].children {
-            walk(tree, c, order);
-        }
-    }
-    for &r in &tree.roots {
-        walk(&tree, r, &mut order);
-    }
-    for i in order {
-        let n = &tree.nodes[i];
-        let l = line_of(n.start);
-        let size = n.end - n.start;
-        match start_node.get(&l) {
-            Some(&(s, e)) if size <= e - s => {}
-            _ => {
-                start_node.insert(l, (n.start, n.end));
-            }
-        }
-    }
-
-    let ends: HashMap<usize, usize> = start_node.into_iter().map(|(l, (_, e))| (l, line_of(e))).collect();
-    // (annotations are read only to carry their reasons to the snapshot: `pawtrail snapshot import`; a malformed one is
-    // left out)
-    let (a, _) = annotations_of(file, text, &ends);
-    annotations.extend(a);
 
     // --- sinks ---
     let alloc = Allocator::default();
@@ -493,7 +373,7 @@ pub fn lint_file(file: &str, text: &str) -> (Vec<Sink>, Vec<Annotation>, Vec<Iss
         sinks.push(Sink { file: file.into(), line: line_of(off), kind, api });
     }
 
-    (sinks, annotations, issues)
+    sinks
 }
 
 fn is_source(name: &str) -> bool {
@@ -524,15 +404,11 @@ pub fn lint_files(files: Vec<String>) -> LintResult {
         if f.ends_with(".rs") {
             let r = crate::lint_rs::lint_file(&f, &text);
             result.sinks.extend(r.sinks);
-            result.annotations.extend(r.annotations);
             result.issues.extend(r.issues);
             result.test_code.extend(r.test_code.into_iter().map(|(a, b)| (f.clone(), a, b)));
             continue;
         }
-        let (s, a, i) = lint_file(&f, &text);
-        result.sinks.extend(s);
-        result.annotations.extend(a);
-        result.issues.extend(i);
+        result.sinks.extend(lint_file(&f, &text));
     }
     result
 }

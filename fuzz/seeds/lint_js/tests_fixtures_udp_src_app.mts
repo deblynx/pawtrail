@@ -2,7 +2,6 @@ import dgram from 'node:dgram';
 
 /** Sends one datagram to host:port */
 export function ping(port: number, host: string): Promise<void> {
-  // pawtrail: net 127.0.0.1:* -- pings the local service only
   const socket = dgram.createSocket('udp4');
   return new Promise((resolve) => {
     socket.on('error', () => (socket.close(), resolve()));
@@ -12,7 +11,6 @@ export function ping(port: number, host: string): Promise<void> {
 
 /** The same through a connected socket */
 export function pingConnected(port: number, host: string): Promise<void> {
-  // pawtrail: net 127.0.0.1:* -- pings the local service only
   const socket = dgram.createSocket('udp4');
   return new Promise((resolve) => {
     socket.on('error', () => (socket.close(), resolve()));

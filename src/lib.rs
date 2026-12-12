@@ -6,7 +6,7 @@
 //!   lint     list the external operation calls in the sources (no sandbox)
 //!   run      lint, run the tests in the sandbox while recording, then verify
 //!   verify   compare the records of an earlier run with the snapshot again
-//!   review, accept, prune, snapshot import: read and change the snapshot by the numbers of the last verify
+//!   review, accept, prune: read and change the snapshot by the numbers of the last verify
 
 // The re! macros compile each regex once (OnceLock); clippy cannot see that
 #![allow(clippy::regex_creation_in_loops)]
