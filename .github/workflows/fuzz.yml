@@ -45,21 +45,30 @@ jobs:
       - name: Fuzz every target
         working-directory: fuzz
         run: |
-          ./run.sh "$SECONDS_EACH" "$(nproc)" | tee logs/summary.txt
+          # Whether a directory holds a crash, an out-of-memory or a timeout (find, not ls: ls of several patterns fails
+          # when one of them matches nothing, which read as "no crash"; no pipe: under pipefail, grep -q leaving early
+          # would fail find with SIGPIPE)
+          found() { [ -n "$(find "$@" -type f \( -name 'crash-*' -o -name 'oom-*' -o -name 'timeout-*' \) -print -quit 2>/dev/null)" ]; }
+          # The default shell of a step has no pipefail: run.sh's exit code would be tee's
+          set -o pipefail
+          mkdir -p logs
+          status=0
+          ./run.sh "$SECONDS_EACH" "$(nproc)" | tee logs/summary.txt || status=$?
           {
             echo "## Fuzzing (${SECONDS_EACH} s per target)"
             echo
             echo '| Target | Result | Runs | Coverage |'
             echo '|---|---|---|---|'
             for t in $(cargo +nightly fuzz list); do
-              last=$(grep -E '^#[0-9]+.*(DONE|pulse|NEW|REDUCE)' "logs/$t.log" | tail -1)
-              runs=$(echo "$last" | grep -oE '^#[0-9]+' | tr -d '#')
-              cov=$(echo "$last" | grep -oE 'cov: [0-9]+' | cut -d' ' -f2)
-              if ls "artifacts/$t"/crash-* "artifacts/$t"/oom-* "artifacts/$t"/timeout-* >/dev/null 2>&1; then res='**crash**'; else res=ok; fi
+              last=$(grep -E '^#[0-9]+.*(DONE|pulse|NEW|REDUCE)' "logs/$t.log" 2>/dev/null | tail -1 || true)
+              runs=$(echo "$last" | grep -oE '^#[0-9]+' | tr -d '#' || true)
+              cov=$(echo "$last" | grep -oE 'cov: [0-9]+' | cut -d' ' -f2 || true)
+              if found "artifacts/$t"; then res='**crash**'; elif grep -q "^$t: exit [1-9]" logs/summary.txt; then res='**failed**'; else res=ok; fi
               echo "| $t | $res | ${runs:-?} | ${cov:-?} |"
             done
           } >> "$GITHUB_STEP_SUMMARY"
-          ! ls artifacts/*/crash-* artifacts/*/oom-* artifacts/*/timeout-* >/dev/null 2>&1
+          if found artifacts; then exit 1; fi
+          exit "$status"
       - name: Keep the crashes
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

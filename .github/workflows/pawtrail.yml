@@ -180,16 +180,27 @@ jobs:
       # computed by pawtrail itself (verify on these records)
       - name: Coverage of the JS hook
         run: |
-          d="$RUNNER_TEMP/hookcov"
+          d="$(mktemp -d "$RUNNER_TEMP/hookcov.XXXXXX")"
           mkdir -p "$d/coverage" "$d/hook"
           NODE_V8_COVERAGE="$d/coverage" cargo test --release --locked --test hook --test properties --test verify -- the_hook
           echo 0 > "$d/exit-code"
           printf '1  execve("/usr/bin/node", ["node"], 0x0 /* 3 vars */) = 0\n' > "$d/strace.log"
-          cargo run --release --locked -- verify . --out "$d" > /dev/null || true
+          # 0 or 1 (the verdicts of these hand-made records do not matter here); 2 is an error, with no report
+          status=0
+          cargo run --release --locked -- verify . --out "$d" > "$d/verify.txt" 2>&1 || status=$?
+          if [ "$status" -gt 1 ]; then cat "$d/verify.txt"; echo "verify failed (exit code $status)"; exit 1; fi
+          # The hook's row, with a measured line coverage (a file no process loaded has none)
+          row=$(grep -E '^\| assets/hook\.mjs \| [0-9.]+% \|' "$d/report.md" || true)
+          if [ -z "$row" ] || echo "$row" | grep -qE '^\| assets/hook\.mjs \| 0\.0% '; then
+            grep -E '^\| (File|assets/hook\.mjs) ' "$d/report.md" || echo "no coverage table in $d/report.md"
+            echo "no measured coverage of assets/hook.mjs"
+            exit 1
+          fi
           {
             echo '## Coverage of the JS hook (V8, under its own tests)'
             echo
-            grep -E '^\| (File|---|assets/hook\.mjs) ' "$d/report.md" | head -3
+            grep -E '^\| (File|---) ' "$d/report.md" | head -2
+            echo "$row"
           } >> "$GITHUB_STEP_SUMMARY"
 
   # Branch coverage needs nightly Rust (cargo llvm-cov --branch is unstable). It counts the conditions of if, while, && and
