@@ -250,10 +250,11 @@ jobs:
   # Signs manifest.json (what the result was made from, by SHA-256, and the result's digest) with GitHub's artifact
   # attestations, so that anyone can check that this workflow, on this commit, made it: gh attestation verify, then
   # pawtrail verify --manifest on the records of the artifact (docs/provenance.md). A job of its own, like the comment's:
-  # the job that runs the code under audit never holds the token that signs. Pull requests from forks get none: skipped
+  # the job that runs the code under audit never holds the token that signs. Pull requests from forks get none: skipped.
+  # Private repositories get none either: GitHub keeps attestations for them only on GitHub Enterprise Cloud
   attest:
     needs: audit
-    if: always() && needs.audit.outputs.artifact-url != '' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: always() && needs.audit.outputs.artifact-url != '' && !github.event.repository.private && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-22.04' }}
     timeout-minutes: 5
     permissions:

@@ -119,7 +119,7 @@ In this repository's CI (`.github/workflows/pawtrail.yml`), pawtrail audits itse
 
 - puts `report.md` in the job summary;
 - keeps the whole report, `manifest.json` and the records as an artifact (`pawtrail-report`; the records are not masked, so a workflow that copies this one keeps secrets out of its tests' arguments or keeps only the reports);
-- signs `manifest.json` with GitHub's artifact attestations, in a job of its own ([provenance.md](provenance.md));
+- signs `manifest.json` with GitHub's artifact attestations, in a job of its own, in a public repository ([provenance.md](provenance.md));
 - comments `comment.md` and a link to the HTML report on pull requests from the same repository. There is one comment, updated on every run.
 
 The comment is written by a job of its own, separate from the job that runs the tests: the job that runs the pull

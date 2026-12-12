@@ -42,7 +42,8 @@ At the top of `report.md`, in the pull request comment and in the "Trust" tab of
 
 The CI workflow keeps `manifest.json` and the records in the `pawtrail-report` artifact, and a job of its own signs
 `manifest.json` with GitHub's artifact attestations (Sigstore); the job that runs the code under audit never holds that
-token. In a checkout of the commit:
+token. The signing job runs only in a public repository, as GitHub keeps attestations for private ones only on GitHub
+Enterprise Cloud; without it, the first check below is not available. In a checkout of the commit:
 
 ```bash
 gh run download <run id> --name pawtrail-report --dir pawtrail-report
