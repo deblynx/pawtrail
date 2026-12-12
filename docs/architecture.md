@@ -62,7 +62,7 @@ flowchart LR
 | `manifest` | `manifest.json`: SHA-256 of the inputs, the records and the programs the tests ran (`run.json`), the result's digest by what does not vary from run to run, and how far to trust the run (`Trust`) | `snapshot`, `strace` |
 | `sites` | The function a source line is in, by its qualified name (`file#Type::method`, `file#Class.method`, `file#outer/inner`, `<module>`), with oxc and syn: the key of the entries | `ast` |
 | `patterns` | Target patterns (`*`, `**`, `host:port`, `unix:/path`, base names for `exec`) and the variables (`{tmp}`, `{home}`, ...) | |
-| `lint` | The sinks of JavaScript and TypeScript (and the `// pawtrail:` annotations left from before the snapshot, read for `snapshot import`) | `ast`, `lint_rs` |
+| `lint` | The sinks of JavaScript and TypeScript (and the `// pawtrail:` comments, read for `snapshot import`) | `ast`, `lint_rs` |
 | `ast` | A flat syntax tree from oxc, shaped like the TypeScript compiler's (the first implementation used it; its results are `tests/golden/`) | |
 | `lint_rs` | The same for Rust, with `syn`: the standard library's external operations, HTTP crates, loopholes, and what counts as test code | |
 | `run` | Prepares the output directory (and refuses to delete anything else), builds the strace and bwrap command line, writes the hook, runs the tests | `config`, `strace` |

@@ -74,8 +74,6 @@ The report gives "function, line, package, test name" for every operation, and n
 
 `tests/fixtures/` in the repository holds examples shaped like Node.js tools, each with its snapshot (see the [README](../README.md#example-the-fixtures)). `bad` has three deliberate bad behaviors (a write into the home directory, a `fetch` to the outside that slips past the lint, and a snapshot too narrow for its write). All the tests pass, and the audit fails on every one of them, with the function and the test name.
 
-On a real Node.js tool (17 source files and 93 tests, with a child process for rendering started with an empty environment), 14 annotations, the mechanism the snapshot replaced, brought the audit to zero failures. With four deliberate bad behaviors put in (a write into the home directory, a `fetch` to the outside that slips past the lint, a write from a child process with an empty environment, a connection from a child process without the hook), all the tests still passed, and the audit failed on all four. The annotations no test reached led to new tests, up to 100% of lines, functions and branches (which `coverage` in `pawtrail.json` can make a floor).
-
 In CI (`.github/workflows/pawtrail.yml`), pawtrail audits itself (keeping the report as an artifact and commenting a summary on pull requests).
 
 ## Limitations

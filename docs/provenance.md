@@ -12,11 +12,14 @@ running the tests again gives the same result.
 | Part | What |
 |---|---|
 | `pawtrail` | The pawtrail that verified: version, commit, the SHA-256 of its binary and of the recording hook it embeds |
-| `run` | From `run.json`, which `run` writes with the records right after the tests: the directory the tests ran in (`root`), the pawtrail that ran them, the machine (system, kernel, strace, bwrap, Node) and the programs the tests ran (the test command itself and every `execve` that worked, by path and SHA-256) |
-| `inputs` | `pawtrail.json`, `pawtrail.snap`, the sources and the test code, by SHA-256, with their digest; the test command |
+| `run` | From `run.json`, which `run` writes with the records right after the tests: the directory the tests ran in (`root`), the output and temporary directories of the run (`out`, `tmp`: the paths its records name), the pawtrail that ran them, the machine (system, kernel, strace, bwrap, Node) and the programs the tests ran (the test command itself and every `execve` that worked, by path and SHA-256). It also keeps the hashes of the records as the run left them: a later `verify` judges records that are no longer those (a log cut short, a file lost) as broken, since what they lost would not be judged. Without a whole `run.json` (missing, cut short, or without the hashes) nothing says what the run left: the records are judged broken too |
+| `inputs` | `pawtrail.json`, `pawtrail.snap`, the sources and the test code, by SHA-256, with their digest; the test command, its secrets masked as in the reports, and the SHA-256 of the command as configured (what the comparison uses) |
 | `records` | `strace.log`, `exit-code`, `run.json`, the hook's records, the coverage and the self-check's records, by SHA-256, with their digest |
 | `result` | Whether it passed, the failures, and a digest of what does not vary from run to run, with the lines it is made of |
 | `trust` | How far to trust the run (below) |
+
+`format` is the manifest's format (2). A manifest of another format is not compared: `--manifest` stops with an error
+saying to make it again with this pawtrail (format 1 held the test command unmasked, with no hash of it).
 
 The result's digest is made from the verdicts by function, kind, `via` and entry target (the generalized pattern, not
 the targets seen), the entries used, and whether the run passed: not from the counts, the temporary names or the times. Two
@@ -92,6 +95,17 @@ The result is not reproduced by running the tests again.
 On the machine of the run (the same directory, as `run.json` says), `pawtrail verify --manifest manifest.json` judges the
 records again and compares the records, the inputs and the result: it tells whether the reports were made by this
 pawtrail from these records. A new pawtrail that judges differently shows up there first.
+
+The records may have moved (an artifact downloaded to another directory, without the output mark and `tmpdir`): they are
+judged by the paths of the run that `run.json` keeps (its output and temporary directories), which is what they name. A
+plain `pawtrail verify` of records made in another directory than the checkout (another `root` in `run.json`) stops with
+exit code 2 and says so: use `verify --manifest` there, as above.
+
+The manifest compared with is never written over, or a second comparison would compare the result with itself. `verify
+--manifest` on the directory that holds it (as above, the artifact) prints the result and the comparison without writing
+the reports there; `--report <dir>` writes them elsewhere. `run --manifest` with a manifest in its output directory (which it
+clears, whatever `--report` says) or where it would write its own stops with exit code 2 before anything is cleared:
+move the manifest out of there first.
 
 ## Limits
 

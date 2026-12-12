@@ -2,17 +2,14 @@
 
 English | [日本語](ja/snapshots.md)
 
-Status: **accepted**, implemented. It replaced the `// pawtrail:` annotations in the audited code (see [From
-annotations to a snapshot](#from-annotations-to-a-snapshot)).
-
 ## Why
 
-A tool used to state each external operation in its own source, with a `// pawtrail:` comment on the line that made
-it. The comments sat next to the code they described, but:
+A tool's external operations could be stated in its own source, with a comment on the line that makes each one. The
+comments would sit next to the code they describe, but:
 
-- they were pawtrail's text in someone else's code: noise to its readers, and left behind if pawtrail goes;
-- a tool could not be audited before its code was changed, and code one does not own could not be annotated at all;
-- every language needed its own comment rules and rules of what a comment covers.
+- they would be pawtrail's text in someone else's code: noise to its readers, and left behind if pawtrail goes;
+- a tool could not be audited before its code was changed, and code one does not own could not be commented at all;
+- every language would need its own comment rules and rules of what a comment covers.
 
 A **snapshot** keeps the same knowledge outside the code. pawtrail records what the tests do, groups it by the
 function that did it, and compares it with a snapshot file committed with the tool. A difference is shown for review
@@ -131,7 +128,7 @@ The terminal is where a snapshot changes; the HTML report only shows.
 | `pawtrail review` | Lists the differences of the last verify in the terminal: numbered, grouped by site with the function's signature, with the target examples, the tests and the line |
 | `pawtrail accept <n>…` | Adds the numbered new operations to the snapshot, then verifies again. `--as <pattern>` widens the target; `--reason <text>` records why. `--all` accepts every new operation (a tool's first snapshot) |
 | `pawtrail prune <n>…` | Removes the numbered unused entries, then verifies again. `--all` removes them all |
-| `pawtrail snapshot import` | Once, when moving from annotations: carries each annotation's reason to the entries of its function (below) |
+| `pawtrail snapshot import` | Carries the reason of each `// pawtrail:` comment in the code to the entries of its function (of its kind, that have no reason yet), and lists the comments no entry came from (the tests never made their operation: a missing test, or dead code) |
 
 The numbers come from the last `verify` (in `report.json`, with a fingerprint of the snapshot it compared with), and
 are the same in the terminal, in report.html and in the pull request's comment: the new operations first, then the
@@ -158,16 +155,6 @@ report.html, report.md and the comment show the differences first: the new opera
 function and its signature, the line, the entry it would add, the target examples and the tests; then the entries not
 seen. report.md and report.html list the whole snapshot too, with how many operations of the run each entry explained.
 The HTML page has no buttons: it is a view.
-
-## From annotations to a snapshot
-
-1. Remove `allow.runtime`, `allow.unhooked` and `allow.dependencies` from `pawtrail.json`.
-2. Run as before, then `pawtrail accept --all`: the first snapshot, with every operation the tests made. Read it as you
-   would read a diff: every line is something the tool does.
-3. `pawtrail snapshot import` carries each annotation's reason to the entries of the function the annotation was in
-   (of its kind, that have no reason yet), and lists the annotations no entry came from (the tests never made their
-   operation: a missing test, or dead code).
-4. Remove the annotations. lint no longer needs them (it says how many are left, and how to move them).
 
 ## Open questions
 
