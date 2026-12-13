@@ -678,7 +678,23 @@ mod tests {
         ];
         let lint = LintResult { files: ["a.mts", "b.rs", "c.rs", "d.js", "e.rs"].map(String::from).to_vec(), ..LintResult::default() };
         let finding = |rule| Finding { rule, ..Finding::default() };
-        let findings = [finding("uncovered"), finding("executed-unrecorded"), finding("new"), finding("uncovered")];
+        // (counts that tell each other apart: 1 uncovered, 2 executed-unrecorded, 3 others)
+        let findings = ["uncovered", "executed-unrecorded", "executed-unrecorded", "new", "new", "records-missing"].map(finding);
+        let file = |not_loaded| FileCoverage {
+            file: String::new(),
+            lines: 0,
+            covered: 0,
+            uncovered: vec![],
+            executable: vec![],
+            not_loaded,
+            ignored: vec![],
+            problems: vec![],
+            functions: crate::coverage::Counts { total: 0, covered: 0 },
+            branches: crate::coverage::Counts { total: 0, covered: 0 },
+            missed: vec![],
+        };
+        let coverage = [file(false), file(true), file(false)];
+        assert_eq!(trust(&summary, &findings, &captures, &lint, Some(&coverage), None).js_measured, 2);
         let t = trust(&summary, &findings, &captures, &lint, None, None);
         assert_eq!((t.at_function, t.at_runtime, t.at_command), (3, 10, 100));
         assert_eq!((t.js_sources, t.js_measured, t.rust_sources), (2, 0, 3));
