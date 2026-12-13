@@ -202,13 +202,10 @@ pub fn generalize(kind: &str, target: &str, prefixes: &[String], rules: &Rules) 
         t = re.replace_all(&t, to.as_str()).into_owned();
     }
     // Patterns are trimmed when they are read: white space at either end is matched by a wildcard
+    // (all of it white space: the start is past the end, and nothing is between)
     let (start, end) = (t.len() - t.trim_start().len(), t.trim_end().len());
-    if start > 0 || end < t.len() {
-        let middle = if start < end { &t[start..end] } else { "" };
-        let q = |s: &str| wild.repeat(s.chars().count());
-        t = format!("{}{middle}{}", q(&t[..start]), q(&t[end.max(start)..]));
-    }
-    t
+    let q = |s: &str| wild.repeat(s.chars().count());
+    format!("{}{}{}", q(&t[..start]), t.get(start..end).unwrap_or(""), q(&t[end.max(start)..]))
 }
 
 #[cfg(test)]
@@ -288,6 +285,7 @@ mod tests {
         assert_eq!(g("fs.write", "/a/{.txt"), "/a/?.txt");
         assert_eq!(g("net", " a:1 "), "*a:1*");
         assert_eq!(g("fs.write", "/a/b "), "/a/b?");
+        assert_eq!(g("fs.write", " /a/b"), "?/a/b");
         assert_eq!(g("net", "  "), "**");
         // (in the patterns of connections and of programs by name, `*` and `?` mean themselves already)
         assert_eq!(g("net", "a?b*{c}:1"), "a?b**c*:1");
