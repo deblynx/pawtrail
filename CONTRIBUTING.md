@@ -60,7 +60,7 @@ A crash is a test to add: put the minimized input in a unit or property test, fi
 
 ### Mutation testing
 
-[docs/mutation-testing.md](docs/mutation-testing.md) is the method: how to run cargo-mutants (`scripts/mutants.sh` on a machine of its own), and what to do with each mutant the tests miss. A pull request's CI runs it on the lines it changes.
+[docs/mutation-testing.md](docs/mutation-testing.md) is the method: how to run cargo-mutants (`scripts/mutants.sh` on a machine of its own), and what to do with each mutant the tests miss. CI does not run it (a run takes hours): run it on the lines a change touches before its pull request.
 
 [docs/architecture.md](docs/architecture.md) describes the modules, the files a run writes, and where to change what.
 

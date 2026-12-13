@@ -9,7 +9,7 @@ pawtrail uses [cargo-mutants](https://mutants.rs/). This document is the method:
 ## Setup
 
 ```bash
-cargo install cargo-mutants cargo-nextest --locked   # the versions CI uses are in .github/workflows/mutants.yml
+cargo install cargo-mutants@27.1.0 cargo-nextest@0.9.151 --locked   # the versions scripts/mutants.sh checks for
 ```
 
 The repository holds what a run needs:
@@ -34,7 +34,7 @@ cargo mutants -j 2 --iterate               # again, skipping the mutants caught 
 ```
 
 - **Run on a fixed tree.** cargo-mutants copies the source tree for each job, and a job can start after the run did: a run in a tree being edited tests some mutants on other code, and counts that code's failures as caught mutants. Take a snapshot that nothing edits: `git worktree add --detach /tmp/pt-mutants HEAD`, and run there.
-- **Split a long run.** `--shard k/n` runs the k-th of n parts; CI runs eight shards in parallel, with `--sharding round-robin` (mutant i on shard i mod n), so that the mutants of one slow file are spread over every shard.
+- **Split a long run.** `--shard k/n` runs the k-th of n parts, one per machine; add `--sharding round-robin` (mutant i on shard i mod n), so that the mutants of one slow file (`src/verify.rs`, caught only by the slowest tests) are spread over every shard.
 - **Leave the machine to it.** Other builds and tests on the same cores slow it down by half or more.
 - `-j` is the number of mutants built and tested at once; each build uses several cores. `-j 2` suits 4 cores.
 
@@ -130,9 +130,9 @@ Rules of thumb:
 - **Check a new test against its mutant** before counting it: put the mutation in by hand (or `cargo mutants --re`),
   see the test fail, and take it out.
 
-## In CI
+## When to run it
 
-`.github/workflows/mutants.yml`:
+Not in CI: a run takes hours of a runner (the mutants of a pull request that changes most of `src/` are as many as the crate's), which is too long and too costly for every push.
 
-- **On pull requests**, only the mutants in the lines the pull request changes (`--in-diff`), in eight shards. A survivor there fails the job: write the test, or record the mutant as equivalent with its reason.
-- **Every week**, the whole crate in eight shards. The summary lists the survivors; the results are kept as an artifact. Follow the score's trend.
+- **Before a pull request that changes `src/`**, on the lines it changes (`--in-diff`, above). A survivor is a test to write, or an equivalent mutant to record in `.cargo/mutants.toml` with its reason.
+- **Now and then**, the whole crate with `scripts/mutants.sh` on a machine of its own. Follow the score's trend.
