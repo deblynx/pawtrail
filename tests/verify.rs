@@ -1152,8 +1152,14 @@ fn rust_inlined_dependency_code_in_a_test_is_the_tests() {
     assert_eq!(fails(rust_rules("rust-inlined-in-a-test", &log(9))), Vec::<String>::new(), "the test's write, allowed by allow.tests");
     assert_eq!(fails(rust_rules("rust-inlined-in-the-tool", &log(10))), ["new #1 src/b.rs#b via ureq fs.write {tmp}/t"]);
     // the tool's function inlined into a test (past a frame of the standard library): the test's too
-    let v = rust_run(&log(11)).verify();
-    assert_eq!(v.captures.iter().map(|c| (c.basis.as_str(), c.site.as_deref().unwrap_or(""))).collect::<Vec<_>>(), [("allow.tests", "test/t.rs")]);
+    let basis = |log: &str| {
+        let v = rust_run(log).verify();
+        v.captures.iter().map(|c| (c.basis.clone(), c.site.clone().unwrap_or_default())).collect::<Vec<_>>()
+    };
+    assert_eq!(basis(&log(11)), [("allow.tests".to_string(), "test/t.rs".to_string())]);
+    // a crate's code called by a test (a caller's frame, not inlined): the test's
+    let called = [log(1), frame(4), frame(6)].join("\n");
+    assert_eq!(basis(&called), [("allow.tests".to_string(), "test/t.rs".to_string())]);
 }
 
 /// A Rust stack with no frame of the tool's own code (the standard library, then a crate): the runtime's, through the
