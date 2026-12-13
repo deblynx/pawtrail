@@ -4,7 +4,8 @@
 #   record in .cargo/mutants.toml with its reason.
 # - Every week, the whole crate in eight shards, for the score and its trend.
 # Eight shards: the whole crate is about ten hours of a runner (about 40 s a mutant, two at once), so a shard takes under
-# two of the three hours it has
+# two of the three hours it has. Round-robin, not consecutive ranges: the mutants of one file (verify.rs's, caught only by
+# the slowest tests) are spread over every shard instead of filling one past its time
 name: mutants
 on:
   pull_request:
@@ -59,10 +60,10 @@ jobs:
           git diff "$BASE"...HEAD -- src > pr.diff
           if [ ! -s pr.diff ]; then echo "no change to src/"; exit 0; fi
           # (exit code 3: timeouts only, which count as caught: a loop that no longer ends, docs/mutation-testing.md)
-          cargo mutants --in-diff pr.diff --shard ${{ matrix.shard }}/8 -j 2 --no-shuffle || [ $? -eq 3 ]
+          cargo mutants --in-diff pr.diff --shard ${{ matrix.shard }}/8 --sharding round-robin -j 2 --no-shuffle || [ $? -eq 3 ]
       - name: Mutants of the whole crate (one shard)
         if: github.event_name != 'pull_request'
-        run: cargo mutants --shard ${{ matrix.shard }}/8 -j 2 || [ $? -eq 3 ]
+        run: cargo mutants --shard ${{ matrix.shard }}/8 --sharding round-robin -j 2 || [ $? -eq 3 ]
       - name: Summary
         if: always()
         run: |
