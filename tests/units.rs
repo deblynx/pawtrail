@@ -1451,3 +1451,18 @@ fn a_manifest_of_another_format_is_refused() {
     let e = read(&path).unwrap_err().to_string();
     assert!(e.contains(&format!("manifest format {}", FORMAT + 1)) && e.contains(&format!("reads format {FORMAT}")) && e.contains("again"), "{e}");
 }
+
+/// How far to trust a run, as the reports say it: the sources of each language, and the tool's operations by where they
+/// were decided, with their sum
+#[test]
+fn the_trust_rows_count_the_sources_and_the_operations() {
+    use pawtrail::manifest::{Manifest, Trust};
+    let row = |t: Trust, name: &str| {
+        let m = Manifest { trust: t, ..Manifest::default() };
+        report::trust_rows(&m, Lang::En).into_iter().find(|(k, _)| k == name).map(|(_, v)| v).unwrap()
+    };
+    let t = Trust { js_sources: 2, js_measured: 1, rust_sources: 3, at_function: 3, at_runtime: 4, at_command: 5, cut_stacks: 1, ..Trust::default() };
+    assert_eq!(row(t.clone(), "Coverage"), "1 of 2 JavaScript and TypeScript sources measured; 3 Rust sources not measured");
+    assert_eq!(row(t, "Where the operations came from"), "of the tool's 12 operations: 3 at a function, 4 at <runtime>, 5 at <command>; 1 stacks cut short");
+    assert_eq!(row(Trust { rust_sources: 1, ..Trust::default() }, "Coverage"), "1 Rust sources not measured");
+}
