@@ -334,6 +334,35 @@ fn parse_frame(s: &str) -> Option<StackEntry> {
     Some(StackEntry { binary: head[..end].to_string(), offset })
 }
 
+/// Who started each process and thread, from the results of the clones (a resumed one too): child -> (the thread whose
+/// clone started it, whether it is a thread). A child's lines can come before its parent's clone resumes (the child's
+/// execve before `<... clone resumed>`, often on a busy machine), and it is the parent's child from its first line
+fn creators(lines: &[&str]) -> HashMap<i64, (i64, bool)> {
+    let mut pending: HashMap<i64, String> = HashMap::new();
+    let mut by = HashMap::new();
+    for raw in lines {
+        let Some(m) = re!(r"^(\d+)\s+(.*)$").captures(raw) else { continue };
+        let tid: i64 = m[1].parse().unwrap_or(0);
+        let mut rest = m[2].to_string();
+        if rest.starts_with("<... ") {
+            let r = re!(r"^<\.\.\. \w+ resumed>\s?(.*)$").captures(&rest).map(|r| r[1].to_string());
+            let (Some(r), Some(head)) = (r, pending.remove(&tid)) else { continue };
+            rest = head + &r;
+        } else if let Some(h) = rest.strip_suffix("<unfinished ...>") {
+            pending.insert(tid, h.trim_end().to_string());
+            continue;
+        }
+        let Some((name, arg_text, ret_text, after)) = split_call(&rest) else { continue };
+        // (a clone that failed names no process: -1 or 0 is no process's id in the lines. In another PID namespace, the
+        // lines use strace's id: `= 2 /* 305 in strace's PID NS */`)
+        if let (true, Ok(ret)) = (matches!(name, "clone" | "clone3" | "fork" | "vfork"), ret_text.parse::<i64>()) {
+            let child = re!(r"^\s*/\* (\d+) in strace's PID NS \*/").captures(after).and_then(|c| c[1].parse().ok()).unwrap_or(ret);
+            by.insert(child, (tid, arg_text.contains("CLONE_THREAD")));
+        }
+    }
+    by
+}
+
 pub fn parse_strace(text: &str, initial_cwd: &str) -> StraceResult {
     let mut events = vec![];
     let mut procs: HashMap<i64, Proc> = HashMap::new();
@@ -357,6 +386,7 @@ pub fn parse_strace(text: &str, initial_cwd: &str) -> StraceResult {
     // The events of each process made before its program was known (a child's lines before its parent's clone resumes)
     let mut unknown_program: HashMap<i64, Vec<usize>> = HashMap::new();
     let lines: Vec<&str> = text.split('\n').collect();
+    let creators = creators(&lines);
     for (n, raw) in lines.iter().enumerate() {
         if let Some(f) = raw.strip_prefix(" > ") {
             stack.extend(parse_frame(f));
@@ -409,6 +439,17 @@ pub fn parse_strace(text: &str, initial_cwd: &str) -> StraceResult {
         let ok = ret >= 0 || err.as_deref() == Some("EINPROGRESS");
         let errno = if ok { None } else { err };
         line_spawn_failed = !ok && matches!(name.as_str(), "clone" | "clone3" | "fork" | "vfork");
+        // A thread or a process whose lines come before the clone that started it resumes: its parent's from the start,
+        // as the clone will say (a process with its parent's program, cwd and sandbox until it starts its own; its parent
+        // is set when the clone resumes, as in the usual order)
+        if let (false, false, Some(&(by, thread))) = (tgid.contains_key(&tid), procs.contains_key(&tid), creators.get(&tid)) {
+            let from = *tgid.get(&by).unwrap_or(&by);
+            if thread {
+                tgid.insert(tid, from);
+            } else if let Some(q) = procs.get(&from).cloned() {
+                procs.insert(tid, Proc { exe: q.exe, argv: q.argv, cwd: q.cwd, sandbox: q.sandbox, ..Default::default() });
+            }
+        }
         let pid = *tgid.get(&tid).unwrap_or(&tid);
         procs.entry(pid).or_insert_with(new_proc);
         // Most lines open files for reading: nothing to do (the same as the check of the flags below, only sooner)
@@ -446,15 +487,16 @@ pub fn parse_strace(text: &str, initial_cwd: &str) -> StraceResult {
                     if arg_text.contains("CLONE_THREAD") {
                         tgid.insert(child, pid);
                     } else {
-                        // (the child's lines can come before the clone resumes in the parent: a program it started is
-                        // kept, not replaced by the parent's)
+                        // (the child's lines can come before the clone resumes in the parent: it is already its
+                        // parent's, and a program it started is kept, not replaced by the parent's, with what that
+                        // program's start decided: whether it is still the sandbox)
                         let c = procs.entry(child).or_insert_with(new_proc);
                         c.parent = Some(pid);
-                        c.sandbox = p.sandbox;
                         if c.exe.is_none() {
                             c.cwd = p.cwd.clone();
                             c.exe = p.exe.clone();
                             c.argv = p.argv.clone();
+                            c.sandbox = p.sandbox;
                         }
                         c.spawn_stacks.extend(thread_stack.get(&tid).cloned());
                         line_child = Some(child);
@@ -676,6 +718,68 @@ mod tests {
         // its exec, seen before the clone, was made by the parent's program (else the operation would go through "?")
         let exec: Vec<(i64, &str, Option<&str>)> = r.events.iter().map(|e| (e.pid, e.kind, e.program.as_deref())).collect();
         assert_eq!(exec, [(2, "exec", Some("/r/tool"))]);
+    }
+
+    /// On a busy machine, the command's execve can come before the sandbox's clone resumes: the command is still the
+    /// sandbox's child, its own process (not the sandbox), and what it starts is the tool's, as in the usual order
+    #[test]
+    fn the_command_started_before_the_sandbox_clone_resumed_is_judged_alike() {
+        let (head, tail) = (
+            [
+                r#"1 execve("/usr/bin/bwrap", ["bwrap", "--", "node"], 0x0 /* 3 vars */) = 0"#,
+                r#"1 clone(child_stack=NULL, flags=CLONE_NEWNS|CLONE_NEWPID|SIGCHLD) = 2"#,
+            ],
+            [
+                r#"3 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x1) = 8 /* 4 in strace's PID NS */"#,
+                r#"4 execve("/usr/bin/node", ["/usr/bin/node", "t.mts"], 0x0 /* 3 vars */) = 0"#,
+                r#"4 openat(AT_FDCWD</w>, "out.txt", O_WRONLY|O_CREAT|O_TRUNC, 0666) = 3</w/out.txt>"#,
+            ],
+        );
+        // (the sandbox's own write before it starts the command is not the tool's)
+        let exec = [
+            r#"3 openat(AT_FDCWD</>, "/proc/self/setgroups", O_WRONLY) = 3</proc/3/setgroups>"#,
+            r#"3 execve("/usr/bin/node", ["node", "--test", "t.mts"], 0x0 /* 3 vars */) = 0"#,
+        ];
+        let clone = r#"2 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x1) = 2 /* 3 in strace's PID NS */"#;
+        let usual = [&head[..], &[clone], &exec[..], &tail[..]].concat();
+        let late = [
+            &head[..],
+            &[r#"2 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>"#],
+            &exec[..],
+            &[r#"2 <... clone resumed>, child_tidptr=0x1) = 2 /* 3 in strace's PID NS */"#],
+            &tail[..],
+        ]
+        .concat();
+        for log in [usual, late] {
+            let r = parse_strace(&log.join("\n"), "/w");
+            let ev: Vec<(i64, &str, &str, Option<&str>)> = r.events.iter().map(|e| (e.pid, e.kind, e.target.as_str(), e.program.as_deref())).collect();
+            assert_eq!(ev, [(4, "exec", "/usr/bin/node", Some("/usr/bin/node")), (4, "fs.write", "/w/out.txt", Some("/usr/bin/node"))], "{log:?}");
+            assert_eq!((r.procs[&3].parent, r.procs[&3].sandbox, r.procs[&4].parent, r.started), (Some(2), false, Some(3), true), "{log:?}");
+            assert_eq!(r.ns_pids, [(2, 3), (8, 4)].into(), "{log:?}");
+        }
+        // a child of the tool, before its clone resumes: the tool's directory and command line until it starts its own
+        let log = [
+            r#"1 execve("/r/tool", ["tool", "-x"], 0x0 /* 3 vars */) = 0"#,
+            r#"1 chdir("/x") = 0"#,
+            r#"1 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>"#,
+            r#"2 mkdir("d", 0777) = 0"#,
+            r#"1 <... clone resumed>) = 2"#,
+        ]
+        .join("\n");
+        let r = parse_strace(&log, "/w");
+        assert_eq!(r.events.iter().map(|e| (e.pid, e.target.as_str(), e.program.as_deref())).collect::<Vec<_>>(), [(2, "/x/d", Some("/r/tool"))]);
+        assert_eq!((r.procs[&2].parent, r.procs[&2].argv.clone()), (Some(1), Some(vec!["tool".to_string(), "-x".to_string()])));
+        // a thread whose lines come before its clone3 resumes is its process's
+        let log = [
+            r#"1 execve("/r/tool", ["tool"], 0x0 /* 3 vars */) = 0"#,
+            r#"1 clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD, exit_signal=0, stack=0x1, stack_size=0x9000}, 88 <unfinished ...>"#,
+            r#"5 openat(AT_FDCWD</w>, "a.txt", O_WRONLY|O_CREAT, 0666) = 3</w/a.txt>"#,
+            r#"1 <... clone3 resumed>) = 5"#,
+        ]
+        .join("\n");
+        let r = parse_strace(&log, "/w");
+        assert_eq!(r.events.iter().map(|e| (e.pid, e.target.as_str())).collect::<Vec<_>>(), [(1, "/w/a.txt")]);
+        assert!(!r.procs.contains_key(&5));
     }
 
     /// Without clone3 (an older kernel, or a sandbox that refuses it), glibc tries it, gets ENOSYS, then calls clone: the
