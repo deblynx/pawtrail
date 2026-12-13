@@ -750,6 +750,14 @@ fn accept_and_prune_change_nothing_without_whole_records() {
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("run.json: Is a directory") && !text.contains("run.json: missing"), "{text}");
     std::fs::remove_dir(out.path("run.json")).unwrap();
+    // a snapshot file that cannot be read: accept says why, and changes nothing
+    records(Some("0"), true, true);
+    assert_eq!(cmd(&["verify"]).0, Some(1));
+    std::fs::create_dir(project.path("pawtrail.snap")).unwrap();
+    let (code, text) = cmd(&["accept", "--all"]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("pawtrail.snap: Is a directory"), "{text}");
+    std::fs::remove_dir(project.path("pawtrail.snap")).unwrap();
     records(Some("0"), false, true);
     let (_, text) = cmd(&["accept", "1"]);
     assert!(text.contains("pawtrail.snap not changed: the records changed since the last verify") && text.contains("strace.log: missing"), "{text}");

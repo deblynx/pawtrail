@@ -1296,7 +1296,8 @@ fn variables_built_in_then_the_users() {
 }
 
 /// The classification of code that never ran, by the rules in classify.rs, range by range: empty
-/// functions of every form (exported, default, getters, methods), an arrow's expression body without its parameters,
+/// functions of every form (exported, default, getters, methods), an arrow's expression body without its parameters or
+/// its return type,
 /// `delete`, calls inside a throw and after it, a `new` of an Error; and a range past the end of the text (coverage of an
 /// older version of the file) is clamped, not a crash
 #[test]
@@ -1333,6 +1334,7 @@ fn classification_of_particular_shapes() {
 export default function d() {}
 const o = { get x() {}, m() {}, a: 1 };
 const f = (a = g()) => 1;
+const k = (a: number): number => h(a);
 function t(x) {
   if (x) { delete o.a; }
   if (x) { throw new Error(g()); }
@@ -1350,6 +1352,7 @@ function t(x) {
             ("function", "get x() {}"),
             ("function", "m() {}"),
             ("function", "(a = g()) => 1"),
+            ("function", "(a: number): number => h(a)"),
             ("branch", "{ delete o.a; }"),
             ("branch", "{ throw new Error(g()); }"),
             ("branch", "{ if (x) throw new Error('a'); h(); }"),
@@ -1357,12 +1360,25 @@ function t(x) {
             ("branch", "{ throw new Problem('x'); }"),
             ("branch", "{ }"),
         ],
-        &[vec![6], vec![7], vec![8]],
+        &[vec![7], vec![8], vec![9]],
         0,
     );
     assert_eq!(
         missed,
-        ["low empty", "low empty", "low empty", "low empty", "low value", "review state", "low throw", "review call", "low throw", "low throw", "low empty"]
+        [
+            "low empty",
+            "low empty",
+            "low empty",
+            "low empty",
+            "low value",
+            "review call",
+            "review state",
+            "low throw",
+            "review call",
+            "low throw",
+            "low throw",
+            "low empty"
+        ]
     );
     assert_eq!(ignored, ["review state", "low throw", "review call"]);
     assert_eq!(
