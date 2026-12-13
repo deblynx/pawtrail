@@ -58,10 +58,11 @@ jobs:
         run: |
           git diff "$BASE"...HEAD -- src > pr.diff
           if [ ! -s pr.diff ]; then echo "no change to src/"; exit 0; fi
-          cargo mutants --in-diff pr.diff --shard ${{ matrix.shard }}/8 -j 2 --no-shuffle
+          # (exit code 3: timeouts only, which count as caught: a loop that no longer ends, docs/mutation-testing.md)
+          cargo mutants --in-diff pr.diff --shard ${{ matrix.shard }}/8 -j 2 --no-shuffle || [ $? -eq 3 ]
       - name: Mutants of the whole crate (one shard)
         if: github.event_name != 'pull_request'
-        run: cargo mutants --shard ${{ matrix.shard }}/8 -j 2
+        run: cargo mutants --shard ${{ matrix.shard }}/8 -j 2 || [ $? -eq 3 ]
       - name: Summary
         if: always()
         run: |
