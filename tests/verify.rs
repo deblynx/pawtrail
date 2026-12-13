@@ -474,6 +474,9 @@ fn a_dependency_called_back_is_judged_at_the_innermost_frame_outside_the_package
         connect(&["x (/r/node_modules/undici/x.js:1:1)", "cb (/r/src/a.mts:20:5)", "y (/r/node_modules/undici/y.js:1:1)", "g (/r/src/b.mts:5:1)"]),
         ("src/a.mts#c".into(), "undici".into(), "ok")
     );
+    // no frame outside the packages: the runtime's, through the innermost package
+    assert_eq!(connect(&["x (/r/node_modules/undici/x.js:1:1)", "y (/r/node_modules/other/y.js:1:1)"]).0, "<runtime>");
+    assert_eq!(connect(&["x (/r/node_modules/undici/x.js:1:1)", "y (/r/node_modules/other/y.js:1:1)"]).1, "undici");
     // a test's callback: the test's operation (allow.tests has no net)
     assert_eq!(
         connect(&["x (/r/node_modules/undici/x.js:1:1)", "cb (/r/test/a.test.mts:5:1)", "f (/r/src/b.mts:5:1)", "g (/r/src/a.mts:20:5)"]),
@@ -622,7 +625,10 @@ fn own_files_and_the_origin_of_unhooked_processes() {
         [("sandbox-denied ".to_string(), Some("src/a.mts:30")), ("ok pawtrail.snap".to_string(), None), ("ok ignore".to_string(), Some("src/a.mts:30"))]
     );
     let denied = v.findings.iter().find(|f| f.rule == "sandbox-denied").unwrap();
-    assert_eq!((denied.origin.as_deref(), denied.site.as_deref(), denied.pkg.as_deref()), (Some("src/a.mts:30"), Some("src/a.mts#s"), Some("git")));
+    assert_eq!(
+        (denied.origin.as_deref(), denied.site.as_deref(), denied.at.as_deref(), denied.pkg.as_deref()),
+        (Some("src/a.mts:30"), Some("src/a.mts#s"), Some("src/a.mts:30"), Some("git"))
+    );
     // explained by an entry of the function that started git, through git
     let log = log.replace("= -1 EROFS (Read-only file system)", "= 3</home/u/.gitconfig.lock>");
     let mut run = Run::new(hook[1..].to_vec(), Some(&log));
@@ -819,6 +825,15 @@ fn a_new_operations_entry_is_generalized() {
     let entries: Vec<String> =
         v.findings.iter().filter_map(|f| f.entry.as_ref().filter(|_| f.rule == "new")).map(|e| format!("{} {}", e.kind, e.target)).collect();
     assert_eq!(entries, ["exec git", "exec {node}", "fs.write {home}/.cache/tool/*", "fs.write {tmp}/out-*", "net 127.0.0.1:*"]);
+}
+
+/// Only mkdtemp's targets are prefixes of directories with a random part: a file written next to another is not
+#[test]
+fn only_mkdtemp_makes_a_prefix() {
+    let w = |target: &str| rec(json!({ "op": "writeFile", "target": target, "stack": stack(&["w (/r/src/b.mts:5:1)"]) }));
+    let v = check(vec![w("/tmp-x/out/a"), w("/tmp-x/out/ab/c")], None);
+    let entries: Vec<&str> = v.findings.iter().filter(|f| f.rule == "new").filter_map(|f| f.entry.as_ref()).map(|e| e.target.as_str()).collect();
+    assert_eq!(entries, ["{tmp}/out/a", "{tmp}/out/ab/c"]);
 }
 
 /// A minimum coverage that could not be checked (nothing recorded it) is a failure, not a pass
@@ -1072,6 +1087,9 @@ fn fake_symbols(stack: &[StackEntry]) -> Vec<SourceFrame> {
         (9, "/r/test/t.rs", 8),
         (10, "/home/u/.cargo/registry/src/index.crates.io-1/ureq-2.9.1/src/lib.rs", 9),
         (10, "/r/src/b.rs", 7),
+        // the tool's own function inlined into a test
+        (11, "/r/src/b.rs", 7),
+        (11, "/r/test/t.rs", 8),
     ];
     stack.iter().flat_map(|e| table.iter().filter(|t| t.0 == e.offset).map(|t| SourceFrame { file: t.1.into(), line: t.2 })).collect()
 }
@@ -1129,6 +1147,24 @@ fn rust_inlined_dependency_code_in_a_test_is_the_tests() {
     let fails = |r: Vec<String>| r.into_iter().filter(|l| !l.starts_with("not-seen")).collect::<Vec<_>>();
     assert_eq!(fails(rust_rules("rust-inlined-in-a-test", &log(9))), Vec::<String>::new(), "the test's write, allowed by allow.tests");
     assert_eq!(fails(rust_rules("rust-inlined-in-the-tool", &log(10))), ["new #1 src/b.rs#b via ureq fs.write {tmp}/t"]);
+    // the tool's function inlined into a test (past a frame of the standard library): the test's too
+    let v = rust_run(&log(11)).verify();
+    assert_eq!(v.captures.iter().map(|c| (c.basis.as_str(), c.site.as_deref().unwrap_or(""))).collect::<Vec<_>>(), [("allow.tests", "test/t.rs")]);
+}
+
+/// A Rust stack with no frame of the tool's own code (the standard library, then a crate): the runtime's, through the
+/// crate
+#[test]
+fn rust_stacks_without_the_tools_code_are_the_runtimes() {
+    let log = [
+        r#"1  execve("/r/target/release/tool", ["tool"], 0x0 /* 3 vars */) = 0"#.to_string(),
+        r#"1  openat(AT_FDCWD</r>, "/home/u/x", O_WRONLY|O_CREAT, 0666) = 3</home/u/x>"#.into(),
+        frame(1),
+        frame(4),
+    ]
+    .join("\n");
+    let v = rust_run(&log).verify();
+    assert_eq!(v.findings.iter().filter(|f| f.fail).map(line).collect::<Vec<_>>(), ["new #1 <runtime> via ureq fs.write {home}/x"]);
 }
 
 /// Test code in a Rust source file (a #[cfg(test)] module, from the lint): an operation from inside its lines is the

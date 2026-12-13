@@ -45,6 +45,12 @@ pub trait Symbolize {
     /// The source frames at one address of a stack: the function, and the ones inlined there, innermost first. `caller`:
     /// the address is a return address (the call is just before it)
     fn frames(&mut self, entry: &StackEntry, caller: bool) -> Vec<SourceFrame>;
+
+    /// The source frames of each physical frame of a stack, innermost first: the first is where the stack was taken, the
+    /// others are callers, looked up by their return addresses
+    fn stack(&mut self, stack: &[StackEntry]) -> Vec<Vec<SourceFrame>> {
+        stack.iter().enumerate().map(|(i, e)| self.frames(e, i > 0)).collect()
+    }
 }
 
 #[derive(Default)]
@@ -145,6 +151,22 @@ mod tests {
             assert!(s.frames(&StackEntry { binary: "/nonexistent/bin".into(), offset: 1 }, false).is_empty());
         }
         assert!(s.frames(&StackEntry { binary: file!().into(), offset: 1 }, false).is_empty());
+    }
+
+    /// The innermost frame of a stack is where it was taken; every frame past it is a caller
+    #[test]
+    fn the_frames_past_the_first_are_callers() {
+        struct Calls(Vec<bool>);
+        impl Symbolize for Calls {
+            fn frames(&mut self, _: &StackEntry, caller: bool) -> Vec<SourceFrame> {
+                self.0.push(caller);
+                vec![]
+            }
+        }
+        let mut c = Calls(vec![]);
+        let e = StackEntry { binary: String::new(), offset: 0 };
+        assert_eq!(c.stack(&[e.clone(), e.clone(), e]).len(), 3);
+        assert_eq!(c.0, [false, true, true]);
     }
 
     /// File offsets map to addresses in their own segment only: the first byte of a segment does, the byte past its end

@@ -919,14 +919,10 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
         let mut symbolizer = Symbolizer::default();
         // The source frames of each physical frame of a stack (an address, and the functions inlined there, innermost first)
         let mut source_frames = |stack: &[StackEntry]| -> Vec<Vec<SourceFrame>> {
-            stack
-                .iter()
-                .enumerate()
-                .map(|(i, e)| match input.symbolize {
-                    Some(f) => f(std::slice::from_ref(e)),
-                    None => symbolizer.frames(e, i > 0),
-                })
-                .collect()
+            match input.symbolize {
+                Some(f) => stack.iter().map(|e| f(std::slice::from_ref(e))).collect(),
+                None => symbolizer.stack(stack),
+            }
         };
         // Line tables of other programs (Node's libuv, a C library built with debug info): not the tool's code, nor a crate
         let root_prefix = format!("{}/", root.trim_end_matches('/'));
@@ -1031,7 +1027,7 @@ pub fn verify(input: &VerifyInput) -> Result<Verified> {
                 Who { site: RUNTIME.into(), ..Who::default() }
             } else {
                 match &origin_frame {
-                    Some(f) if is_test(&f.file) || in_test_code(&SourceFrame { file: f.file.clone(), line: f.line }) => test_at(f),
+                    Some(f) if in_test_code(&SourceFrame { file: f.file.clone(), line: f.line }) => test_at(f),
                     Some(f) => tool_at(f, Some(program(&e))),
                     None => Who { site: COMMAND.into(), via: Some(program(&e)), ..Who::default() },
                 }
