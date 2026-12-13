@@ -827,13 +827,17 @@ fn a_new_operations_entry_is_generalized() {
     assert_eq!(entries, ["exec git", "exec {node}", "fs.write {home}/.cache/tool/*", "fs.write {tmp}/out-*", "net 127.0.0.1:*"]);
 }
 
-/// Only mkdtemp's targets are prefixes of directories with a random part: a file written next to another is not
+/// Only mkdtemp's targets are prefixes of directories with a random part (six letters or digits after the prefix, even
+/// when they read like a word): a file written next to another is not one
 #[test]
 fn only_mkdtemp_makes_a_prefix() {
-    let w = |target: &str| rec(json!({ "op": "writeFile", "target": target, "stack": stack(&["w (/r/src/b.mts:5:1)"]) }));
-    let v = check(vec![w("/tmp-x/out/a"), w("/tmp-x/out/ab/c")], None);
+    let w = |op: &str, target: &str| rec(json!({ "op": op, "target": target, "stack": stack(&["w (/r/src/b.mts:5:1)"]) }));
+    let v = check(
+        vec![w("mkdtemp", "/tmp-x/run-"), w("writeFile", "/tmp-x/run-abcdef/x"), w("writeFile", "/tmp-x/out/a"), w("writeFile", "/tmp-x/out/abcdefg/c")],
+        None,
+    );
     let entries: Vec<&str> = v.findings.iter().filter(|f| f.rule == "new").filter_map(|f| f.entry.as_ref()).map(|e| e.target.as_str()).collect();
-    assert_eq!(entries, ["{tmp}/out/a", "{tmp}/out/ab/c"]);
+    assert_eq!(entries, ["{tmp}/out/a", "{tmp}/out/abcdefg/c", "{tmp}/run-", "{tmp}/run-*/x"]);
 }
 
 /// A minimum coverage that could not be checked (nothing recorded it) is a failure, not a pass
