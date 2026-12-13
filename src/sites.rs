@@ -296,7 +296,8 @@ impl<'a> JsCollect<'a, '_> {
         match parent {
             AstKind::MethodDefinition(m) => Some((format!("{}.{}", self.class_name(), m.key.name()?.display()), m.span.start)),
             AstKind::PropertyDefinition(p) => Some((format!("{}.{}", self.class_name(), p.key.name()?.display()), p.span.start)),
-            AstKind::ObjectProperty(p) if p.value.span() == kind.span() => {
+            // (the value past its wrappers: `save: (() => 1)` is save, as `save: () => 1` is)
+            AstKind::ObjectProperty(p) if p.value.get_inner_expression().span() == kind.span() => {
                 let key = p.key.name()?.display().to_string();
                 // The object's name, when it is bound to one: past the property (0) and the object (1)
                 let (pi, _) = self.ancestor(0)?;
@@ -461,8 +462,11 @@ fs.writeFileSync('top', '');
 
     #[test]
     fn a_function_keeps_its_name_through_wrappers_and_plain_assignments() {
-        let text = "const f = (function g() {});\nconst h = (() => 1) as unknown;\na_b.$c = function () {};\na[0] = function () {};\n";
-        assert_eq!(names("w.mts", text), [("f".into(), (1, 1)), ("h".into(), (2, 2)), ("a_b.$c".into(), (3, 3))]);
+        let text = "const f = (function g() {});\nconst h = (() => 1) as unknown;\na_b.$c = function () {};\na[0] = function () {};\nconst api = {\n  save: (() => 1),\n  load: (function () {}) as unknown,\n};\n";
+        assert_eq!(
+            names("w.mts", text),
+            [("f".into(), (1, 1)), ("h".into(), (2, 2)), ("a_b.$c".into(), (3, 3)), ("api.save".into(), (6, 6)), ("api.load".into(), (7, 7))]
+        );
         let s = Sites::of("w.mts", text);
         assert_eq!(s.function_at(1).unwrap().signature, "f = (function g()");
         assert_eq!(s.function_at(2).unwrap().signature, "h = (() =>");

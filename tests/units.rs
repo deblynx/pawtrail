@@ -1465,12 +1465,24 @@ fn the_trust_rows_count_the_sources_and_the_operations() {
     assert_eq!(row(t.clone(), "Coverage"), "1 of 2 JavaScript and TypeScript sources measured; 3 Rust sources not measured");
     assert_eq!(row(t, "Where the operations came from"), "of the tool's 12 operations: 3 at a function, 4 at <runtime>, 5 at <command>; 1 stacks cut short");
     assert_eq!(row(Trust { rust_sources: 1, ..Trust::default() }, "Coverage"), "1 Rust sources not measured");
+    // (no sources of a language: not said)
+    assert_eq!(row(Trust { js_sources: 1, js_measured: 1, ..Trust::default() }, "Coverage"), "1 of 1 JavaScript and TypeScript sources measured");
     // the machine: the OS by its name alone, then the programs by name and version
     let env = [("node", "v22.23.5"), ("os", "Ubuntu 26.04"), ("strace", "6.19")].map(|(k, v)| (k.to_string(), v.to_string()));
     let run = pawtrail::manifest::RunFacts { environment: env.into(), ..Default::default() };
     let m = Manifest { run: Some(run), ..Manifest::default() };
     let machine = report::trust_rows(&m, Lang::En).into_iter().find(|(k, _)| k == "Machine").map(|(_, v)| v);
     assert_eq!(machine.as_deref(), Some("Ubuntu 26.04, strace 6.19, node v22.23.5"));
+    // the programs: five by name, then how many more
+    let programs = |n: usize| {
+        let programs =
+            (0..n).map(|i| pawtrail::manifest::Program { path: format!("/p{i}"), real: String::new(), runs: 1, sha256: Some("0123456789".into()) }).collect();
+        let m = Manifest { run: Some(pawtrail::manifest::RunFacts { programs, ..Default::default() }), ..Manifest::default() };
+        report::trust_rows(&m, Lang::En).into_iter().find(|(k, _)| k == "Programs the tests ran").map(|(_, v)| v).unwrap()
+    };
+    assert_eq!(programs(5), "/p0 01234567…, /p1 01234567…, /p2 01234567…, /p3 01234567…, /p4 01234567…");
+    assert_eq!(programs(6), "/p0 01234567…, /p1 01234567…, /p2 01234567…, /p3 01234567…, /p4 01234567…, 1 more");
+    assert_eq!(programs(7).rsplit(", ").next(), Some("2 more"));
     // the pull request's comment has every row but the snapshot's (its own row says it)
     let comment = report::comment_markdown("x", "/r", &summary(), &[], &[], Some(&m), None, Lang::En);
     assert!(comment.contains("| Machine | Ubuntu 26.04, strace 6.19, node v22.23.5 |") && !comment.contains("entries used;"), "{comment}");
