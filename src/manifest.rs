@@ -598,4 +598,124 @@ mod tests {
         let p = programs(&st, &vars);
         assert_eq!(p.iter().map(|p| (p.path.as_str(), p.runs)).collect::<Vec<_>>(), [("{node}", 2)], "a start that failed is no run");
     }
+
+    #[test]
+    fn the_pawtrail_by_its_version_commit_and_hash() {
+        let p = |commit: Option<&str>, sha256: Option<&str>| Pawtrail {
+            version: "0.1.0".into(),
+            commit: commit.map(String::from),
+            sha256: sha256.map(String::from),
+            ..Pawtrail::default()
+        };
+        assert_eq!(p(Some("88ad61e1"), Some("866941ee0123")).describe(), "0.1.0 (88ad61e1, sha256 866941ee…)");
+        assert_eq!(p(None, Some("866941ee0123")).describe(), "0.1.0 (sha256 866941ee…)");
+        assert_eq!(p(None, None).describe(), "0.1.0");
+    }
+
+    #[test]
+    fn a_path_is_shortened_by_the_longest_variable_but_not_cwd_or_a_single_character() {
+        let vars = |l: &[(&str, &str)]| l.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
+        let v = vars(&[("cwd", "/r"), ("slash", "/"), ("root", "/r"), ("target", "/r/target"), ("x", "ab")]);
+        assert_eq!(shorten(&v, "/r/target/release/t"), "{target}/release/t");
+        assert_eq!(shorten(&v, "/r/src"), "{root}/src");
+        assert_eq!(shorten(&v, "/r"), "{root}");
+        assert_eq!(shorten(&v, "/rx"), "/rx");
+        assert_eq!(shorten(&v, "/"), "/");
+        assert_eq!(shorten(&vars(&[("cwd", "/r")]), "/r/src"), "/r/src");
+        assert_eq!(shorten(&vars(&[("two", "ab")]), "ab/c"), "{two}/c");
+    }
+
+    #[test]
+    fn files_under_a_directory_leave_out_node_modules_hidden_directories_and_links() {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("pawtrail-manifest-{}{nanos}", std::process::id()));
+        let d = dir.to_string_lossy().into_owned();
+        for sub in ["src/deep", "node_modules/m", ".git", "nm/node_modules"] {
+            std::fs::create_dir_all(format!("{d}/{sub}")).unwrap();
+        }
+        for f in ["a.txt", "src/b.mts", "src/deep/c.mts", "node_modules/m/i.js", ".git/HEAD", ".hidden", "nm/node_modules/j.js"] {
+            std::fs::write(format!("{d}/{f}"), f).unwrap();
+        }
+        std::os::unix::fs::symlink(format!("{d}/a.txt"), format!("{d}/link.txt")).unwrap();
+        std::os::unix::fs::symlink(format!("{d}/src"), format!("{d}/srclink")).unwrap();
+        let mut out = BTreeMap::new();
+        files_under(&d, &d, &mut out);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(out.keys().map(String::as_str).collect::<Vec<_>>(), [".hidden", "a.txt", "src/b.mts", "src/deep/c.mts"]);
+        assert_eq!(out["a.txt"], sha256_bytes(b"a.txt"));
+    }
+
+    #[test]
+    fn trust_counts_the_tools_operations_by_site_and_the_sources_by_language() {
+        let summary = Summary {
+            hook_events: 0,
+            strace_events: 0,
+            processes: 3,
+            hooked_processes: 2,
+            sinks: 0,
+            entries: 5,
+            entries_seen: 4,
+            lines: None,
+            functions: None,
+            branches: None,
+            cut_stacks: 1,
+        };
+        let cap = |site: Option<&str>, basis: &str, rule: Option<&'static str>, count| Capture {
+            site: site.map(String::from),
+            basis: basis.into(),
+            rule,
+            count,
+            ..Capture::default()
+        };
+        let captures = [
+            cap(Some("src/a.mts#f"), "snapshot", None, 1),
+            cap(None, "snapshot", None, 2),
+            cap(Some(RUNTIME), "snapshot", None, 10),
+            cap(Some(COMMAND), "snapshot", None, 100),
+            cap(Some(RUNTIME), "allow.tests", None, 1000),
+            cap(Some(RUNTIME), "ignore", None, 1000),
+            cap(Some(COMMAND), "new", Some("test-not-allowed"), 1000),
+        ];
+        let lint = LintResult { files: ["a.mts", "b.rs", "c.rs", "d.js", "e.rs"].map(String::from).to_vec(), ..LintResult::default() };
+        let finding = |rule| Finding { rule, ..Finding::default() };
+        let findings = [finding("uncovered"), finding("executed-unrecorded"), finding("new"), finding("uncovered")];
+        let t = trust(&summary, &findings, &captures, &lint, None, None);
+        assert_eq!((t.at_function, t.at_runtime, t.at_command), (3, 10, 100));
+        assert_eq!((t.js_sources, t.js_measured, t.rust_sources), (2, 0, 3));
+        assert_eq!(t.sinks_without_entry, 3);
+        assert_eq!((t.cut_stacks, t.processes, t.hooked_processes, t.entries, t.entries_seen), (1, 3, 2, 5, 4));
+    }
+
+    #[test]
+    fn the_comparison_lists_twenty_differences_and_counts_the_rest() {
+        let with = |n: usize, h: &str| {
+            let files: BTreeMap<String, String> = (0..n).map(|i| (format!("f{i:02}"), h.to_string())).collect();
+            Manifest { inputs: Inputs { files: Files::of(files), ..Inputs::default() }, ..Manifest::default() }
+        };
+        let more = |n| {
+            let (lines, same) = compare(&with(n, "1"), &with(n, "2"), Mode::Again, crate::lang::Lang::En);
+            assert!(!same);
+            (lines.iter().filter(|l| l.contains(" → ")).count(), lines.iter().find(|l| l.contains("more")).cloned())
+        };
+        assert_eq!(more(20), (20, None));
+        assert_eq!(more(21).0, 20);
+        assert_eq!(more(21).1.unwrap().trim(), "and 1 more");
+    }
+
+    #[test]
+    fn a_rerun_shows_the_machine_by_what_differs() {
+        let m = |node: &str| Manifest {
+            run: Some(RunFacts {
+                environment: BTreeMap::from([("node".to_string(), node.to_string()), ("strace".to_string(), "6.8".to_string())]),
+                ..RunFacts::default()
+            }),
+            ..Manifest::default()
+        };
+        let machine = |a: &Manifest, b: &Manifest| {
+            let (lines, _) = compare(a, b, Mode::Rerun, crate::lang::Lang::En);
+            lines.into_iter().find(|l| l.trim_start().starts_with("machine")).unwrap()
+        };
+        assert_eq!(machine(&m("v20"), &m("v22")).split_whitespace().skip(1).collect::<Vec<_>>().join(" "), "node v20 → v22");
+        assert_eq!(machine(&m("v20"), &m("v20")).split_whitespace().skip(1).collect::<Vec<_>>(), ["same"]);
+    }
 }
