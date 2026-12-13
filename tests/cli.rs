@@ -722,6 +722,34 @@ fn accept_and_prune_change_nothing_without_whole_records() {
         records(Some("0"), true, true);
         assert_eq!(cmd(&["verify"]).0, Some(1));
     }
+    // a JS hook log that cannot be read though the records' hashes are those verify judged (an empty directory has none):
+    // accept says the snapshot was not changed; verify, which changes nothing, gives the error alone
+    records(Some("0"), true, true);
+    assert_eq!(cmd(&["verify"]).0, Some(1));
+    let report = std::fs::read_to_string(rep.path("report.json")).unwrap();
+    std::fs::create_dir(out.path("hook/2.jsonl")).unwrap();
+    let (code, text) = cmd(&["accept", "--all"]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("pawtrail.snap not changed: the records of the run are missing or broken") && text.contains("hook/2.jsonl"), "{text}");
+    assert_eq!((snap(), std::fs::read_to_string(rep.path("report.json")).unwrap()), (String::new(), report));
+    let (code, text) = cmd(&["verify"]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("hook/2.jsonl") && !text.contains("not changed"), "{text}");
+    std::fs::remove_dir(out.path("hook/2.jsonl")).unwrap();
+    // the tests' command that never started; run.json that cannot be read (not missing: its error says why)
+    records(Some("0"), false, true);
+    std::fs::write(out.path("strace.log"), "1  execve(\"/usr/bin/nope\", [\"nope\"], 0x0 /* 3 vars */) = -1 ENOENT (No such file or directory)\n").unwrap();
+    common::seal(&out.0);
+    let (code, text) = cmd(&["verify"]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("strace.log: the tests' command never started"), "{text}");
+    records(Some("0"), true, true);
+    std::fs::remove_file(out.path("run.json")).unwrap();
+    std::fs::create_dir(out.path("run.json")).unwrap();
+    let (code, text) = cmd(&["verify"]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("run.json: Is a directory") && !text.contains("run.json: missing"), "{text}");
+    std::fs::remove_dir(out.path("run.json")).unwrap();
     records(Some("0"), false, true);
     let (_, text) = cmd(&["accept", "1"]);
     assert!(text.contains("pawtrail.snap not changed: the records changed since the last verify") && text.contains("strace.log: missing"), "{text}");

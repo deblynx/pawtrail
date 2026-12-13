@@ -1249,7 +1249,7 @@ pub fn read_hook_logs(dir: &str) -> Result<Vec<HookRecord>> {
         if !f.ends_with(".jsonl") {
             continue;
         }
-        let text = std::fs::read_to_string(format!("{dir}/{f}"))?;
+        let text = std::fs::read_to_string(format!("{dir}/{f}")).map_err(|e| anyhow::anyhow!("{dir}/{f}: {e}"))?;
         for line in text.split('\n') {
             if !util::js_trim(line).is_empty() {
                 out.push(serde_json::from_str(line).map_err(|e| anyhow::anyhow!("{dir}/{f}: {e}"))?);
