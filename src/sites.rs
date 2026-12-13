@@ -460,6 +460,15 @@ fs.writeFileSync('top', '');
     }
 
     #[test]
+    fn a_function_keeps_its_name_through_wrappers_and_plain_assignments() {
+        let text = "const f = (function g() {});\nconst h = (() => 1) as unknown;\na_b.$c = function () {};\na[0] = function () {};\n";
+        assert_eq!(names("w.mts", text), [("f".into(), (1, 1)), ("h".into(), (2, 2)), ("a_b.$c".into(), (3, 3))]);
+        let s = Sites::of("w.mts", text);
+        assert_eq!(s.function_at(1).unwrap().signature, "f = (function g()");
+        assert_eq!(s.function_at(2).unwrap().signature, "h = (() =>");
+    }
+
+    #[test]
     fn anonymous_functions_belong_to_the_named_one_around_them() {
         let text = "function main() {\n  setTimeout(function () {\n    run();\n  });\n  call({ cb() {} });\n}\n";
         let s = Sites::of("a.js", text);

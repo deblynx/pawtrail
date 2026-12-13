@@ -610,6 +610,8 @@ mod tests {
         assert_eq!(p(Some("88ad61e1"), Some("866941ee0123")).describe(), "0.1.0 (88ad61e1, sha256 866941ee…)");
         assert_eq!(p(None, Some("866941ee0123")).describe(), "0.1.0 (sha256 866941ee…)");
         assert_eq!(p(None, None).describe(), "0.1.0");
+        // (the hook it embeds, by its hash)
+        assert_eq!(Pawtrail::this().hook, sha256_bytes(include_bytes!("../assets/hook.mjs")));
     }
 
     #[test]

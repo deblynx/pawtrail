@@ -78,16 +78,6 @@ impl Snapshot {
         Ok(Snapshot { entries })
     }
 
-    /// The snapshot of a root: None when it has no snapshot file yet
-    pub fn load(root: &str) -> Result<Option<Snapshot>> {
-        let path = format!("{}/{SNAPSHOT_FILE}", root.trim_end_matches('/'));
-        match std::fs::read_to_string(&path) {
-            Ok(text) => Snapshot::parse(&text).map(Some),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(anyhow!("{path}: {e}")),
-        }
-    }
-
     /// The file's text: the header, then the entries sorted by site, kind, via and target, one per line (two with the
     /// same key are one: the first reason is kept)
     pub fn to_text(&self) -> String {
@@ -292,6 +282,9 @@ mod tests {
         assert_eq!(g("fs.write", "{tmp}/{x}/{tmp}"), "{tmp}/?x?/?tmp?", "only the variable put back is one");
         assert_eq!(g("exec", "/usr/bin/a?b{"), "a?b*");
         assert_eq!(g("exec", "/usr/bin/{x}"), "*x*");
+        // (a program by its path, and a path without a directory, are path patterns)
+        assert_eq!(g("exec", "{root}/bin/a*b"), "{root}/bin/a?b");
+        assert_eq!(g("fs.write", "a*b"), "a?b");
         let rules = vec![(Regex::new(r"/cache/[^/]+$").unwrap(), "/cache/*".to_string())];
         assert_eq!(generalize("fs.write", "{home}/.tool/cache/entry", &[], &rules), "{home}/.tool/cache/*");
         // under a directory a mkdtemp call of the run made, whatever its random part looks like
@@ -324,6 +317,7 @@ mod tests {
     #[test]
     fn fingerprints_differ_with_the_text() {
         assert_eq!(fingerprint(""), "cbf29ce484222325");
+        assert_eq!(fingerprint("a"), "af63dc4c8601ec8c");
         assert_ne!(fingerprint("a"), fingerprint("b"));
     }
 }
