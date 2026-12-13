@@ -42,7 +42,8 @@ jobs:
       - name: Build the fuzz targets
         working-directory: fuzz
         # For the host's target: cargo-fuzz's default is the target it was built for (musl for the prebuilt binary)
-        run: cargo +nightly fuzz build --target "$(rustc +nightly -vV | sed -n 's/^host: //p')"
+        run: |
+          cargo +nightly fuzz build --target "$(rustc +nightly -vV | sed -n 's/^host: //p')"
       - name: Fuzz every target
         working-directory: fuzz
         run: |
