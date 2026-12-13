@@ -1,0 +1,10 @@
+pawtrail
+Copyright 2026 Deblynx Inc.
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The repository holds no third-party code. The recording hook (assets/hook.mjs)
+and the report page (assets/report/) are part of pawtrail and are embedded in
+its binary. The Rust crates it is built with are listed in Cargo.lock; they are
+under their own licenses (MIT, Apache-2.0, Unicode-3.0, Zlib, Unlicense and
+0BSD, most of them dual-licensed), and are not redistributed here.

@@ -1,0 +1,14 @@
+{"pawtrail-snapshot":1}
+{"site":"<command>","kind":"exec","via":"cargo","target":"{root}/target/release/deps/*","reason":"cargo test runs the test binaries"}
+{"site":"<command>","kind":"fs.write","via":"cargo","target":"{root}/target/release/.cargo-artifact-lock","reason":"cargo's locks of the build directory"}
+{"site":"<command>","kind":"fs.write","via":"cargo","target":"{root}/target/release/.cargo-build-lock","reason":"cargo's locks of the build directory"}
+{"site":"<command>","kind":"fs.write","via":"cargo","target":"{root}/target/release/.cargo-lock","reason":"cargo's locks of the build directory"}
+{"site":"src/cli.rs#main_inner","kind":"fs.write","target":"**","reason":"the directory given with --report"}
+{"site":"src/cli.rs#write","kind":"fs.write","target":"**","reason":"the records and the reports, in the directories given with --out and --report; pawtrail.snap, by accept and prune"}
+{"site":"src/run.rs#have","kind":"exec","target":"sh","reason":"checks that bwrap and strace are installed"}
+{"site":"src/run.rs#mkdtemp","kind":"fs.write","target":"{tmp}/pawtrail-tmp-*","reason":"the sandbox's temporary directory (in the OS temporary directory: {tmp} when audited)"}
+{"site":"src/run.rs#prepare_run","kind":"fs.write","target":"**","reason":"the output directory given with --out (the records of the earlier run, then the new ones)"}
+{"site":"src/run.rs#remove_tree","kind":"exec","target":"rm","reason":"removes the temporary directory of the earlier run (rm walks trees deeper than PATH_MAX)"}
+{"site":"src/run.rs#remove_tree","kind":"fs.write","via":"rm","target":"{tmp}/pawtrail-tmp-*/**","reason":"rm removes the temporary directory of the earlier run"}
+{"site":"src/run.rs#run_probe","kind":"fs.write","target":"**","reason":"the probe's records, in the output directory given with --out"}
+{"site":"src/run.rs#run_sandboxed","kind":"fs.write","target":"**","reason":"the writable directories of pawtrail.json that do not exist yet"}

@@ -1,0 +1,120 @@
+1268  execve("/usr/bin/bwrap", ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--bind", "/o/good/hook", "/o/good/hook", "--bind", "/o/good/coverage", "/o/good/coverage", "--bind", "/tmp/pawtrail-tmp-3wMzgz", "/tmp/pawtrail-tmp-3wMzgz", "--unshare-net", "--unshare-pid", "--die-with-parent", "--chdir", "/r/tests/fixtures/good", "--unsetenv", "NODE_TEST_CONTEXT", "--setenv", "NODE_V8_COVERAGE", "/o/good/coverage", "--setenv", "TMPDIR", "/tmp/pawtrail-tmp-3wMzgz", "--setenv", "PAWTRAIL_LOG_DIR", "/o/good/hook", "--setenv", "NODE_OPTIONS", "--import=\"/tmp/pawtrail-hook-svDpNf/hook.mjs\"", "--", "node", "--test", "test/check.mts"], 0x7fff0c6516f0 /* 183 vars */) = 0
+1268  openat(AT_FDCWD</r>, "/etc/ld.so.cache", O_RDONLY|O_CLOEXEC) = 3</etc/ld.so.cache>
+1268  openat(AT_FDCWD</r>, "/lib/x86_64-linux-gnu/libselinux.so.1", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libselinux.so.1>
+1268  openat(AT_FDCWD</r>, "/lib/x86_64-linux-gnu/libcap.so.2", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libcap.so.2.66>
+1268  openat(AT_FDCWD</r>, "/lib/x86_64-linux-gnu/libc.so.6", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libc.so.6>
+1268  openat(AT_FDCWD</r>, "/lib/x86_64-linux-gnu/libpcre2-8.so.0", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libpcre2-8.so.0.11.2>
+1268  openat(AT_FDCWD</r>, "/proc/filesystems", O_RDONLY|O_CLOEXEC) = 3</proc/filesystems>
+1268  openat(AT_FDCWD</r>, "/proc/sys/kernel/overflowuid", O_RDONLY|O_CLOEXEC) = 3</proc/sys/kernel/overflowuid>
+1268  openat(AT_FDCWD</r>, "/proc/sys/kernel/overflowgid", O_RDONLY|O_CLOEXEC) = 3</proc/sys/kernel/overflowgid>
+1268  openat(AT_FDCWD</r>, "/proc", O_RDONLY|O_PATH) = 3</proc>
+1268  clone(child_stack=NULL, flags=CLONE_NEWNS|CLONE_NEWPID|CLONE_NEWNET|SIGCHLD) = 1269
+1268  openat(3</proc>, "1269/ns", O_RDONLY|O_PATH) = 6</proc/1269/ns>
+1268  openat(3</proc>, "self/fd", O_RDONLY|O_NOCTTY|O_NONBLOCK|O_CLOEXEC|O_DIRECTORY) = 5</proc/1268/fd>
+1269  sendto(5<socket:[4700]>, [{nlmsg_len=40, nlmsg_type=0x14 /* NLMSG_??? */, nlmsg_flags=NLM_F_REQUEST|NLM_F_ACK|0x600, nlmsg_seq=0, nlmsg_pid=1 /* 1269 in strace's PID NS */}, "\x02\x08\x80\xfe\x01\x00\x00\x00\x08\x00\x02\x00\x7f\x00\x00\x01\x08\x00\x01\x00\x7f\x00\x00\x01"], 40, 0, {sa_family=AF_NETLINK, nl_pid=0, nl_groups=00000000}, 12) = 40
+1269  sendto(5<socket:[4700]>, [{nlmsg_len=32, nlmsg_type=0x10 /* NLMSG_??? */, nlmsg_flags=NLM_F_REQUEST|NLM_F_ACK, nlmsg_seq=1, nlmsg_pid=1 /* 1269 in strace's PID NS */}, "\x00\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00"], 32, 0, {sa_family=AF_NETLINK, nl_pid=0, nl_groups=00000000}, 12) = 32
+1269  chdir("/tmp")                     = 0
+1269  mkdir("newroot", 0755)            = 0
+1269  mkdir("oldroot", 0755)            = 0
+1269  chdir("/")                        = 0
+1269  openat(AT_FDCWD</>, "/newroot", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot>
+1269  openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/1269/mountinfo>
+1269  creat("/newroot/dev/null", 0444)  = 5</newroot/dev/null>
+1269  openat(AT_FDCWD</>, "/newroot/dev/null", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/dev/null>
+1269  openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/1269/mountinfo>
+1269  creat("/newroot/dev/zero", 0444)  = 5</newroot/dev/zero>
+1269  openat(AT_FDCWD</>, "/newroot/dev/zero", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/dev/zero>
+1269  openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/1269/mountinfo>
+1269  creat("/newroot/dev/full", 0444)  = 5</newroot/dev/full>
+1269  openat(AT_FDCWD</>, "/newroot/dev/full", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/dev/full>
+1269  openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/1269/mountinfo>
+1269  creat("/newroot/dev/random", 0444) = 5</newroot/dev/random>
+1269  openat(AT_FDCWD</>, "/newroot/dev/random", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/dev/random>
+1269  openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/1269/mountinfo>
+1269  creat("/newroot/dev/urandom", 0444) = 5</newroot/dev/urandom>
+1269  openat(AT_FDCWD</>, "/newroot/dev/urandom", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/dev/urandom>
+1269  openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/1269/mountinfo>
+1269  creat("/newroot/dev/tty", 0444)   = 5</newroot/dev/tty>
+1269  openat(AT_FDCWD</>, "/newroot/dev/tty", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/dev/tty>
+1269  openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/1269/mountinfo>
+1269  symlink("/proc/self/fd/0", "/newroot/dev/stdin") = 0
+1269  symlink("/proc/self/fd/1", "/newroot/dev/stdout") = 0
+1269  symlink("/proc/self/fd/2", "/newroot/dev/stderr") = 0
+1269  symlink("/proc/self/fd", "/newroot/dev/fd") = 0
+1269  symlink("/proc/kcore", "/newroot/dev/core") = 0
+1269  mkdir("/newroot/dev/shm", 0755)   = 0
+1269  mkdir("/newroot/dev/pts", 0755)   = 0
+1269  symlink("pts/ptmx", "/newroot/dev/ptmx") = 0
+1269  openat(AT_FDCWD</>, "/newroot/proc/irq", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/proc/irq>
+1269  openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/1269/mountinfo>
+1269  openat(AT_FDCWD</>, "/newroot/proc/bus", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/proc/bus>
+1269  openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/1269/mountinfo>
+1269  openat(AT_FDCWD</>, "/newroot/o/good/hook", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/o/good/hook>
+1269  openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/1269/mountinfo>
+1269  openat(AT_FDCWD</>, "/newroot/o/good/coverage", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/o/good/coverage>
+1269  openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/1269/mountinfo>
+1269  openat(AT_FDCWD</>, "/newroot/tmp/pawtrail-tmp-3wMzgz", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/tmp/pawtrail-tmp-3wMzgz>
+1269  openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/1269/mountinfo>
+1269  openat(AT_FDCWD</>, "/", O_RDONLY|O_DIRECTORY) = 5</>
+1269  chdir("/newroot")                 = 0
+1269  fchdir(5</>)                      = 0
+1269  chdir("/")                        = 0
+1269  chdir("/r/tests/fixtures/good") = 0
+1269  clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x7fb249a8b4d0) = 2 /* 1270 in strace's PID NS */
+1269  openat(3</proc>, "self/fd", O_RDONLY|O_NOCTTY|O_NONBLOCK|O_CLOEXEC|O_DIRECTORY) = 5</proc/1269/fd>
+1270  execve("/nix/var/nix/profiles/default/bin/node", ["node", "--test", "test/check.mts"], 0x562095767140 /* 185 vars */) = -1 ENOENT (No such file or directory)
+1270  execve("/home/u/.local/bin/node", ["node", "--test", "test/check.mts"], 0x562095767140 /* 185 vars */) = -1 ENOENT (No such file or directory)
+1270  execve("/home/u/.cargo/bin/node", ["node", "--test", "test/check.mts"], 0x562095767140 /* 185 vars */) = -1 ENOENT (No such file or directory)
+1270  execve("/usr/local/go/bin/node", ["node", "--test", "test/check.mts"], 0x562095767140 /* 185 vars */) = -1 ENOENT (No such file or directory)
+1270  execve("/opt/node22/bin/node", ["node", "--test", "test/check.mts"], 0x562095767140 /* 185 vars */) = 0
+1270  openat(AT_FDCWD</r/tests/fixtures/good>, "/etc/ld.so.cache", O_RDONLY|O_CLOEXEC) = 3</etc/ld.so.cache>
+1270  openat(AT_FDCWD</r/tests/fixtures/good>, "/lib/x86_64-linux-gnu/libdl.so.2", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libdl.so.2>
+1270  openat(AT_FDCWD</r/tests/fixtures/good>, "/lib/x86_64-linux-gnu/libpthread.so.0", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libpthread.so.0>
+1270  openat(AT_FDCWD</r/tests/fixtures/good>, "/lib/x86_64-linux-gnu/libm.so.6", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libm.so.6>
+1270  openat(AT_FDCWD</r/tests/fixtures/good>, "/lib/x86_64-linux-gnu/libgcc_s.so.1", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>
+1270  openat(AT_FDCWD</r/tests/fixtures/good>, "/lib/x86_64-linux-gnu/libc.so.6", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libc.so.6>
+1270  openat(AT_FDCWD</r/tests/fixtures/good>, "/etc/ssl/openssl.cnf", O_RDONLY) = 3</etc/ssl/openssl.cnf>
+1270  openat(AT_FDCWD</r/tests/fixtures/good>, "/proc/version_signature", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+1270  clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x7f0ed75ff990, parent_tid=0x7f0ed75ff990, exit_signal=0, stack=0x7f0ed6dff000, stack_size=0x7ffe40, tls=0x7f0ed75ff6c0} => {parent_tid=[3 /* 1271 in strace's PID NS */]}, 88) = 3 /* 1271 in strace's PID NS */
+1270  clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x7f0ed6dfe990, parent_tid=0x7f0ed6dfe990, exit_signal=0, stack=0x7f0ed65fe000, stack_size=0x7ffe40, tls=0x7f0ed6dfe6c0} => {parent_tid=[4 /* 1272 in strace's PID NS */]}, 88) = 4 /* 1272 in strace's PID NS */
+1270  clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x7f0ed65fd990, parent_tid=0x7f0ed65fd990, exit_signal=0, stack=0x7f0ed5dfd000, stack_size=0x7ffe40, tls=0x7f0ed65fd6c0} => {parent_tid=[5 /* 1273 in strace's PID NS */]}, 88) = 5 /* 1273 in strace's PID NS */
+1270  clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x7f0ed5dfc990, parent_tid=0x7f0ed5dfc990, exit_signal=0, stack=0x7f0ed55fc000, stack_size=0x7ffe40, tls=0x7f0ed5dfc6c0} => {parent_tid=[6 /* 1274 in strace's PID NS */]}, 88) = 6 /* 1274 in strace's PID NS */
+1270  clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x7f0ed55fb990, parent_tid=0x7f0ed55fb990, exit_signal=0, stack=0x7f0ed4dfb000, stack_size=0x7ffe40, tls=0x7f0ed55fb6c0} => {parent_tid=[7 /* 1275 in strace's PID NS */]}, 88) = 7 /* 1275 in strace's PID NS */
+1270  openat(AT_FDCWD</r/tests/fixtures/good>, "/proc/meminfo", O_RDONLY|O_CLOEXEC) = 20</proc/meminfo>
+1270  openat(AT_FDCWD</r/tests/fixtures/good>, "/proc/self/maps", O_RDONLY|O_CLOEXEC) = 20</proc/2/maps>
+1270  openat(AT_FDCWD</r/tests/fixtures/good>, "/proc/self/maps", O_RDONLY) = 20</proc/2/maps>
+1270  openat(AT_FDCWD</r/tests/fixtures/good>, "/proc/self/maps", O_RDONLY) = 20</proc/2/maps>
+1270  openat(AT_FDCWD</r/tests/fixtures/good>, "/opt/node22/bin/node", O_RDONLY) = 20</opt/node22/bin/node>
+1270  openat(AT_FDCWD</r/tests/fixtures/good>, "/dev/null", O_RDONLY|O_CLOEXEC) = 20</dev/null>
+1270  clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x7f0ed7882b50) = 8 /* 1276 in strace's PID NS */
+1276  chdir("/r/tests/fixtures/good") = 0
+1276  execve("/opt/node22/bin/node", ["/opt/node22/bin/node", "test/check.mts"], 0x28736f30 /* 186 vars */) = 0
+1276  openat(AT_FDCWD</r/tests/fixtures/good>, "/etc/ld.so.cache", O_RDONLY|O_CLOEXEC) = 3</etc/ld.so.cache>
+1276  openat(AT_FDCWD</r/tests/fixtures/good>, "/lib/x86_64-linux-gnu/libdl.so.2", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libdl.so.2>
+1276  openat(AT_FDCWD</r/tests/fixtures/good>, "/lib/x86_64-linux-gnu/libpthread.so.0", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libpthread.so.0>
+1276  openat(AT_FDCWD</r/tests/fixtures/good>, "/lib/x86_64-linux-gnu/libm.so.6", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libm.so.6>
+1276  openat(AT_FDCWD</r/tests/fixtures/good>, "/lib/x86_64-linux-gnu/libgcc_s.so.1", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>
+1276  openat(AT_FDCWD</r/tests/fixtures/good>, "/lib/x86_64-linux-gnu/libc.so.6", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libc.so.6>
+1276  openat(AT_FDCWD</r/tests/fixtures/good>, "/etc/ssl/openssl.cnf", O_RDONLY) = 3</etc/ssl/openssl.cnf>
+1276  openat(AT_FDCWD</r/tests/fixtures/good>, "/proc/version_signature", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+1276  clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x7feb4bdff990, parent_tid=0x7feb4bdff990, exit_signal=0, stack=0x7feb4b5ff000, stack_size=0x7ffe40, tls=0x7feb4bdff6c0} => {parent_tid=[9 /* 1277 in strace's PID NS */]}, 88) = 9 /* 1277 in strace's PID NS */
+1276  clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x7feb4b5fe990, parent_tid=0x7feb4b5fe990, exit_signal=0, stack=0x7feb4adfe000, stack_size=0x7ffe40, tls=0x7feb4b5fe6c0} => {parent_tid=[10 /* 1278 in strace's PID NS */]}, 88) = 10 /* 1278 in strace's PID NS */
+1276  clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x7feb4adfd990, parent_tid=0x7feb4adfd990, exit_signal=0, stack=0x7feb4a5fd000, stack_size=0x7ffe40, tls=0x7feb4adfd6c0} => {parent_tid=[11 /* 1279 in strace's PID NS */]}, 88) = 11 /* 1279 in strace's PID NS */
+1276  clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x7feb4a5fc990, parent_tid=0x7feb4a5fc990, exit_signal=0, stack=0x7feb49dfc000, stack_size=0x7ffe40, tls=0x7feb4a5fc6c0} => {parent_tid=[12 /* 1280 in strace's PID NS */]}, 88) = 12 /* 1280 in strace's PID NS */
+1276  clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x7feb49dfb990, parent_tid=0x7feb49dfb990, exit_signal=0, stack=0x7feb495fb000, stack_size=0x7ffe40, tls=0x7feb49dfb6c0} => {parent_tid=[13 /* 1281 in strace's PID NS */]}, 88) = 13 /* 1281 in strace's PID NS */
+1276  openat(AT_FDCWD</r/tests/fixtures/good>, "/proc/meminfo", O_RDONLY|O_CLOEXEC) = 20</proc/meminfo>
+1276  openat(AT_FDCWD</r/tests/fixtures/good>, "/proc/self/maps", O_RDONLY|O_CLOEXEC) = 20</proc/8/maps>
+1276  openat(AT_FDCWD</r/tests/fixtures/good>, "/proc/self/maps", O_RDONLY) = 20</proc/8/maps>
+1276  openat(AT_FDCWD</r/tests/fixtures/good>, "/proc/self/maps", O_RDONLY) = 20</proc/8/maps>
+1276  openat(AT_FDCWD</r/tests/fixtures/good>, "/opt/node22/bin/node", O_RDONLY) = 20</opt/node22/bin/node>
+1276  clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x7feb4c093990, parent_tid=0x7feb4c093990, exit_signal=0, stack=0x7feb4c08b000, stack_size=0x7e40, tls=0x7feb4c0936c0} => {parent_tid=[14 /* 1282 in strace's PID NS */]}, 88) = 14 /* 1282 in strace's PID NS */
+1276  openat(AT_FDCWD</r/tests/fixtures/good>, "/tmp/pawtrail-hook-svDpNf/hook.mjs", O_RDONLY|O_CLOEXEC) = 20</tmp/pawtrail-hook-svDpNf/hook.mjs>
+1276  openat(AT_FDCWD</r/tests/fixtures/good>, "/dev/null", O_RDONLY|O_CLOEXEC) = 20</dev/null>
+1276  mkdir("/o/good/hook", 0777) = -1 EEXIST (File exists)
+1276  openat(AT_FDCWD</r/tests/fixtures/good>, "/o/good/hook/hook-8-0.jsonl", O_WRONLY|O_CREAT|O_APPEND|O_CLOEXEC, 0666) = 21</o/good/hook/hook-8-0.jsonl>
+1276  openat(AT_FDCWD</r/tests/fixtures/good>, "/r/tests/fixtures/good/test/check.mts", O_RDONLY|O_CLOEXEC) = 22</r/tests/fixtures/good/test/check.mts>
+1276  openat(AT_FDCWD</r/tests/fixtures/good>, "/r/tests/fixtures/good/src/app.mts", O_RDONLY|O_CLOEXEC) = 22</r/tests/fixtures/good/src/app.mts>
+1276  mkdir("/tmp/pawtrail-tmp-3wMzgz/good-JiXM8s", 0700) = 0
+1276  openat(AT_FDCWD</r/tests/fixtures/good>, "/tmp/pawtrail-tmp-3wMzgz/good-JiXM8s/a.txt", O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, 0666) = 22</tmp/pawtrail-tmp-3wMzgz/good-JiXM8s/a.txt>
+1276  mkdir("/o/good/coverage", 0777) = -1 EEXIST (File exists)
+1276  openat(AT_FDCWD</r/tests/fixtures/good>, "/o/good/coverage/coverage-8-1795872377176-0.json", O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, 0600) = 22</o/good/coverage/coverage-8-1795872377176-0.json>

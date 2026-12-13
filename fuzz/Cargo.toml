@@ -1,0 +1,106 @@
+# Fuzz targets (cargo-fuzz, libFuzzer; nightly Rust): every input pawtrail parses that the code under audit or its author
+# can shape. See CONTRIBUTING.md.
+[package]
+name = "pawtrail-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = { version = "0.4.13", features = ["arbitrary-derive"] }
+pawtrail = { path = ".." }
+serde_json = "1"
+
+# Its own workspace: not built with pawtrail
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "strace"
+path = "fuzz_targets/strace.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "redact"
+path = "fuzz_targets/redact.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lint_js"
+path = "fuzz_targets/lint_js.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lint_rs"
+path = "fuzz_targets/lint_rs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "patterns"
+path = "fuzz_targets/patterns.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stack"
+path = "fuzz_targets/stack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "coverage"
+path = "fuzz_targets/coverage.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "verify"
+path = "fuzz_targets/verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "report"
+path = "fuzz_targets/report.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config"
+path = "fuzz_targets/config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "strace_grammar"
+path = "fuzz_targets/strace_grammar.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "snapshot"
+path = "fuzz_targets/snapshot.rs"
+test = false
+doc = false
+bench = false

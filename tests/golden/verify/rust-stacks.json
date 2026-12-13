@@ -1,0 +1,305 @@
+{
+  "findings": [
+    {
+      "rule": "new",
+      "fail": true,
+      "source": "strace",
+      "number": 1,
+      "kind": "fs.write",
+      "process": "git status",
+      "targets": [
+        "{root}/.git/index.lock"
+      ],
+      "site": "src/a.mts#s",
+      "at": "src/a.mts:30",
+      "signature": "function s()",
+      "entry": {
+        "site": "src/a.mts#s",
+        "kind": "fs.write",
+        "via": "git",
+        "target": "{root}/.git/index.lock"
+      },
+      "pkg": "git",
+      "origin": "src/a.mts:30",
+      "tests": [],
+      "count": 1,
+      "calls": [
+        {
+          "target": "{root}/.git/index.lock",
+          "params": "openat(AT_FDCWD</r>, \"/r/.git/index.lock\", O_WRONLY|O_CREAT|O_EXCL, 0666)",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "rule": "new",
+      "fail": true,
+      "source": "strace",
+      "number": 2,
+      "kind": "fs.write",
+      "process": "tool",
+      "targets": [
+        "{tmp}/b"
+      ],
+      "site": "src/b.rs#b",
+      "at": "src/b.rs:7",
+      "signature": "fn b()",
+      "entry": {
+        "site": "src/b.rs#b",
+        "kind": "fs.write",
+        "target": "{tmp}/b"
+      },
+      "tests": [],
+      "count": 1,
+      "calls": [
+        {
+          "target": "{tmp}/b",
+          "params": "openat(AT_FDCWD</r>, \"/tmp-x/b\", O_WRONLY|O_CREAT, 0666)",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "rule": "new",
+      "fail": true,
+      "source": "strace",
+      "number": 3,
+      "kind": "net",
+      "process": "tool",
+      "targets": [
+        "1.2.3.4:443"
+      ],
+      "site": "src/b.rs#b",
+      "at": "src/b.rs:7",
+      "signature": "fn b()",
+      "entry": {
+        "site": "src/b.rs#b",
+        "kind": "net",
+        "via": "ureq",
+        "target": "1.2.3.4:443"
+      },
+      "pkg": "ureq",
+      "tests": [],
+      "count": 1,
+      "calls": [
+        {
+          "target": "1.2.3.4:443",
+          "params": "connect(5<socket:[1]>, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr(\"1.2.3.4\")}, 16)",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "rule": "not-seen",
+      "fail": false,
+      "number": 4,
+      "kind": "net",
+      "targets": [
+        "*"
+      ],
+      "site": "src/a.mts#c",
+      "entry": {
+        "site": "src/a.mts#c",
+        "kind": "net",
+        "via": "undici",
+        "target": "*",
+        "reason": "r"
+      },
+      "pkg": "undici",
+      "tests": [],
+      "count": 1,
+      "detail": "r"
+    }
+  ],
+  "captures": [
+    {
+      "source": "strace",
+      "rule": "new",
+      "basis": "",
+      "kind": "fs.write",
+      "site": "src/a.mts#s",
+      "at": "src/a.mts:30",
+      "origin": "src/a.mts:30",
+      "pkg": "git",
+      "process": "git status",
+      "ok": false,
+      "ops": [
+        "openat"
+      ],
+      "targets": [
+        "{root}/.git/index.lock"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "{root}/.git/index.lock",
+          "params": "openat(AT_FDCWD</r>, \"/r/.git/index.lock\", O_WRONLY|O_CREAT|O_EXCL, 0666)",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "source": "strace",
+      "rule": "new",
+      "basis": "",
+      "kind": "fs.write",
+      "site": "src/b.rs#b",
+      "at": "src/b.rs:7",
+      "process": "tool",
+      "ok": false,
+      "ops": [
+        "openat"
+      ],
+      "targets": [
+        "{tmp}/b"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "{tmp}/b",
+          "params": "openat(AT_FDCWD</r>, \"/tmp-x/b\", O_WRONLY|O_CREAT, 0666)",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "source": "strace",
+      "rule": "new",
+      "basis": "",
+      "kind": "net",
+      "site": "src/b.rs#b",
+      "at": "src/b.rs:7",
+      "pkg": "ureq",
+      "process": "tool",
+      "ok": false,
+      "ops": [
+        "connect"
+      ],
+      "targets": [
+        "1.2.3.4:443"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "1.2.3.4:443",
+          "params": "connect(5<socket:[1]>, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr(\"1.2.3.4\")}, 16)",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "source": "strace",
+      "basis": "pawtrail.snap",
+      "kind": "exec",
+      "site": "src/a.mts#s",
+      "at": "src/a.mts:30",
+      "process": "tool",
+      "ok": true,
+      "ops": [
+        "execve"
+      ],
+      "targets": [
+        "/usr/bin/git"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "/usr/bin/git",
+          "params": "execve(\"/usr/bin/git\", [\"git\", \"status\"], 0x0 /* 3 vars */)",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "source": "strace",
+      "basis": "pawtrail.snap",
+      "kind": "fs.write",
+      "site": "src/a.mts#w",
+      "at": "src/a.mts:10",
+      "process": "tool",
+      "ok": true,
+      "ops": [
+        "openat"
+      ],
+      "targets": [
+        "{tmp}/out/a"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "{tmp}/out/a",
+          "params": "openat(AT_FDCWD</r>, \"/tmp-x/out/a\", O_WRONLY|O_CREAT, 0666)",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "source": "strace",
+      "basis": "allow.tests",
+      "kind": "fs.write",
+      "site": "test/t.rs",
+      "at": "test/t.rs:3",
+      "process": "tool",
+      "ok": true,
+      "ops": [
+        "openat"
+      ],
+      "targets": [
+        "{tmp}/t"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "{tmp}/t",
+          "params": "openat(AT_FDCWD</r>, \"/tmp-x/t\", O_WRONLY|O_CREAT, 0666)",
+          "count": 1
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "hookEvents": 0,
+    "straceEvents": 6,
+    "processes": 2,
+    "hookedProcesses": 0,
+    "sinks": 1,
+    "entries": 3,
+    "entriesSeen": 2
+  },
+  "entries": [
+    {
+      "site": "src/a.mts#w",
+      "kind": "fs.write",
+      "target": "{tmp}/out/**",
+      "reason": "r",
+      "count": 1
+    },
+    {
+      "site": "src/a.mts#c",
+      "kind": "net",
+      "via": "undici",
+      "target": "*",
+      "reason": "r",
+      "count": 0
+    },
+    {
+      "site": "src/a.mts#s",
+      "kind": "exec",
+      "target": "git",
+      "reason": "r",
+      "count": 1
+    }
+  ]
+}

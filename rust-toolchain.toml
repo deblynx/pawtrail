@@ -1,0 +1,5 @@
+# Pinned: a new stable release with new lints would stop the build (CI runs clippy with -D warnings)
+[toolchain]
+channel = "1.97.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

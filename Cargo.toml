@@ -1,0 +1,52 @@
+[package]
+name = "pawtrail"
+version = "0.1.0"
+edition = "2021"
+description = "Runs a tool's tests in a sandbox, records every external operation and checks them against a snapshot of what the tool does"
+license = "Apache-2.0"
+repository = "https://github.com/deblynx/pawtrail"
+readme = "README.md"
+rust-version = "1.97"
+# Source only for now: not published to crates.io
+publish = false
+
+[lib]
+name = "pawtrail"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pawtrail"
+path = "src/main.rs"
+
+[dependencies]
+addr2line = { version = "0.27.1", features = ["loader"] }
+object = { version = "0.40", default-features = false, features = ["read"] }
+anyhow = "1"
+oxc_allocator = "0.157.0"
+oxc_ast = "0.157.0"
+oxc_ast_visit = "0.157.0"
+oxc_parser = "0.157.0"
+oxc_span = "0.157.0"
+oxc_str = "0.157.0"
+proc-macro2 = { version = "1", features = ["span-locations"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+syn = { version = "2", features = ["full", "visit", "extra-traits"] }
+sha2 = "0.10"
+
+[profile.release]
+# Line tables, so that pawtrail can map the stacks of its own processes to its source when it audits itself
+debug = "line-tables-only"
+
+[dev-dependencies]
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+
+# For mutation testing (cargo mutants --profile mutants). Measured on 32 mutants: opt-level 0 builds them in half the
+# time of opt-level 1, its tests take a third longer, and a run takes 38% less in all (mold instead of rust-lld saved 5%).
+# See docs/mutation-testing.md
+[profile.mutants]
+inherits = "test"
+opt-level = 0
+# line tables: a test maps this binary's own offsets back to source lines
+debug = "line-tables-only"

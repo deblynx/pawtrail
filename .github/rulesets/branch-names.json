@@ -1,0 +1,29 @@
+{
+  "name": "branch-names",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "include": ["~ALL"],
+      "exclude": [
+        "~DEFAULT_BRANCH",
+        "refs/heads/feat/**",
+        "refs/heads/fix/**",
+        "refs/heads/hotfix/**",
+        "refs/heads/docs/**",
+        "refs/heads/refactor/**",
+        "refs/heads/test/**",
+        "refs/heads/perf/**",
+        "refs/heads/build/**",
+        "refs/heads/ci/**",
+        "refs/heads/chore/**",
+        "refs/heads/release/**",
+        "refs/heads/dependabot/**",
+        "refs/heads/renovate/**",
+        "refs/heads/gh-readonly-queue/**"
+      ]
+    }
+  },
+  "rules": [{ "type": "creation" }],
+  "bypass_actors": []
+}

@@ -1,0 +1,3 @@
+{"pawtrail-snapshot":1}
+{"site":"<command>","kind":"exec","via":"node","target":"{node}","reason":"node --test runs the test file in a process of its own"}
+{"site":"src/app.mts#save","kind":"fs.write","target":"{out}/only-here/**","reason":"writes the output file"}

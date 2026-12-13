@@ -1,0 +1,45 @@
+{"seq":0,"t":1795872377109,"pid":8,"thread":0,"kind":"start","argv":["/opt/node22/bin/node","/r/tests/fixtures/good/test/check.mts"],"execArgv":[],"cwd":"/r/tests/fixtures/good"}
+{"seq":1,"t":1795872377159,"pid":8,"thread":0,"kind":"fs.write","op":"mkdtemp","target":"/tmp/pawtrail-tmp-3wMzgz/good-","cwd":"/r/tests/fixtures/good","test":"saves into a temporary directory","stack":"    at TestContext.<anonymous> (file:///r/tests/fixtures/good/test/check.mts:8:16)\n    at AsyncLocalStorage.run (node:internal/async_local_storage/async_hooks:91:14)\n    at Test.runInAsyncScope (node:async_hooks:214:14)\n    at Test.run (node:internal/test_runner/test:1047:25)\n    at Test.start (node:internal/test_runner/test:944:17)\n    at startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)","params":[]}
+{"seq":2,"t":1795872377160,"pid":8,"thread":0,"kind":"fs.write","op":"writeFile","target":"/tmp/pawtrail-tmp-3wMzgz/good-JiXM8s/a.txt","cwd":"/r/tests/fixtures/good","test":"saves into a temporary directory","stack":"    at save (file:///r/tests/fixtures/good/src/app.mts:6:6)\n    at TestContext.<anonymous> (file:///r/tests/fixtures/good/test/check.mts:9:3)\n    at AsyncLocalStorage.run (node:internal/async_local_storage/async_hooks:91:14)\n    at Test.runInAsyncScope (node:async_hooks:214:14)\n    at Test.run (node:internal/test_runner/test:1047:25)\n    at Test.start (node:internal/test_runner/test:944:17)\n    at startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)","params":[]}
+
+--
+1268  execve("/usr/bin/bwrap", ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--bind", "/o/good/hook", "/o/good/hook", "--bind", "/o/good/coverage", "/o/good/coverage", "--bind", "/tmp/pawtrail-tmp-3wMzgz", "/tmp/pawtrail-tmp-3wMzgz", "--unshare-net", "--unshare-pid", "--die-with-parent", "--chdir", "/r/tests/fixtures/good", "--unsetenv", "NODE_TEST_CONTEXT", "--setenv", "NODE_V8_COVERAGE", "/o/good/coverage", "--setenv", "TMPDIR", "/tmp/pawtrail-tmp-3wMzgz", "--setenv", "PAWTRAIL_LOG_DIR", "/o/good/hook", "--setenv", "NODE_OPTIONS", "--import=\"/tmp/pawtrail-hook-svDpNf/hook.mjs\"", "--", "node", "--test", "test/check.mts"], 0x7fff0c6516f0 /* 183 vars */) = 0
+1268  openat(AT_FDCWD</r>, "/etc/ld.so.cache", O_RDONLY|O_CLOEXEC) = 3</etc/ld.so.cache>
+1268  openat(AT_FDCWD</r>, "/lib/x86_64-linux-gnu/libselinux.so.1", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libselinux.so.1>
+1268  openat(AT_FDCWD</r>, "/lib/x86_64-linux-gnu/libcap.so.2", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libcap.so.2.66>
+1268  openat(AT_FDCWD</r>, "/lib/x86_64-linux-gnu/libc.so.6", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libc.so.6>
+1268  openat(AT_FDCWD</r>, "/lib/x86_64-linux-gnu/libpcre2-8.so.0", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libpcre2-8.so.0.11.2>
+1268  openat(AT_FDCWD</r>, "/proc/filesystems", O_RDONLY|O_CLOEXEC) = 3</proc/filesystems>
+1268  openat(AT_FDCWD</r>, "/proc/sys/kernel/overflowuid", O_RDONLY|O_CLOEXEC) = 3</proc/sys/kernel/overflowuid>
+1268  openat(AT_FDCWD</r>, "/proc/sys/kernel/overflowgid", O_RDONLY|O_CLOEXEC) = 3</proc/sys/kernel/overflowgid>
+1268  openat(AT_FDCWD</r>, "/proc", O_RDONLY|O_PATH) = 3</proc>
+1268  clone(child_stack=NULL, flags=CLONE_NEWNS|CLONE_NEWPID|CLONE_NEWNET|SIGCHLD) = 1269
+1268  openat(3</proc>, "1269/ns", O_RDONLY|O_PATH) = 6</proc/1269/ns>
+1268  openat(3</proc>, "self/fd", O_RDONLY|O_NOCTTY|O_NONBLOCK|O_CLOEXEC|O_DIRECTORY) = 5</proc/1268/fd>
+1269  sendto(5<socket:[4700]>, [{nlmsg_len=40, nlmsg_type=0x14 /* NLMSG_??? */, nlmsg_flags=NLM_F_REQUEST|NLM_F_ACK|0x600, nlmsg_seq=0, nlmsg_pid=1 /* 1269 in strace's PID NS */}, "\x02\x08\x80\xfe\x01\x00\x00\x00\x08\x00\x02\x00\x7f\x00\x00\x01\x08\x00\x01\x00\x7f\x00\x00\x01"], 40, 0, {sa_family=AF_NETLINK, nl_pid=0, nl_groups=00000000}, 12) = 40
+1269  sendto(5<socket:[4700]>, [{nlmsg_len=32, nlmsg_type=0x10 /* NLMSG_??? */, nlmsg_flags=NLM_F_REQUEST|NLM_F_ACK, nlmsg_seq=1, nlmsg_pid=1 /* 1269 in strace's PID NS */}, "\x00\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00"], 32, 0, {sa_family=AF_NETLINK, nl_pid=0, nl_groups=00000000}, 12) = 32
+1269  chdir("/tmp")                     = 0
+1269  mkdir("newroot", 0755)            = 0
+1269  mkdir("oldroot", 0755)            = 0
+1269  chdir("/")                        = 0
+1269  openat(AT_FDCWD</>, "/newroot", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot>
+1269  openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/1269/mountinfo>
+1269  creat("/newroot/dev/null", 0444)  = 5</newroot/dev/null>
+1269  openat(AT_FDCWD</>, "/newroot/dev/null", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/dev/null>
+1269  openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/1269/mountinfo>
+1269  creat("/newroot/dev/zero", 0444)  = 5</newroot/dev/zero>
+1269  openat(AT_FDCWD</>, "/newroot/dev/zero", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/dev/zero>
+1269  openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/1269/mountinfo>
+1269  creat("/newroot/dev/full", 0444)  = 5</newroot/dev/full>
+1269  openat(AT_FDCWD</>, "/newroot/dev/full", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/dev/full>
+1269  openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/1269/mountinfo>
+1269  creat("/newroot/dev/random", 0444) = 5</newroot/dev/random>
+1269  openat(AT_FDCWD</>, "/newroot/dev/random", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/dev/random>
+1269  openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/1269/mountinfo>
+1269  creat("/newroot/dev/urandom", 0444) = 5</newroot/dev/urandom>
+1269  openat(AT_FDCWD</>, "/newroot/dev/urandom", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/dev/urandom>
+1269  openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/1269/mountinfo>
+1269  creat("/newroot/dev/tty", 0444)   = 5</newroot/dev/tty>
+1269  openat(AT_FDCWD</>, "/newroot/dev/tty", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/dev/tty>
+1269  openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/1269/mountinfo>
+1269  symlink("/proc/self/fd/0", "/newroot/dev/stdin") = 0

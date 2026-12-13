@@ -1,0 +1,14 @@
+[
+{"file":"assets/hook.mjs","sinks":[[27,"fs.write","fs.openSync"],[29,"fs.write","fs.mkdirSync"],[262,"net","net.Socket"],[270,"net","dgram.createSocket"],[271,"net","dgram.createSocket"],[299,"net","fetch"],[301,"net","fetch"],[342,"worker","worker_threads.Worker"],[343,"worker","worker_threads.Worker"],[357,"dynamic","module.createRequire"]]},
+{"file":"assets/report/report.js","sinks":[]},
+{"file":"tests/classify/shapes.mts","sinks":[[29,"fs.write","fs.writeFileSync"]]},
+{"file":"tests/fixtures/bad/src/app.mts","sinks":[[6,"fs.write","fs.writeFileSync"],[11,"fs.write","fs.writeFileSync"]]},
+{"file":"tests/fixtures/bad/test/check.mts","sinks":[[8,"fs.write","fs.mkdtempSync"]]},
+{"file":"tests/fixtures/good/src/app.mts","sinks":[[5,"fs.write","fs.writeFileSync"]]},
+{"file":"tests/fixtures/good/test/check.mts","sinks":[[8,"fs.write","fs.mkdtempSync"]]},
+{"file":"tests/fixtures/meta/src/app.mts","sinks":[[6,"fs.write","fs.fchmodSync"],[12,"fs.write","fs.utimesSync"]]},
+{"file":"tests/fixtures/meta/test/check.mts","sinks":[[8,"fs.write","fs.mkdtempSync"],[9,"fs.write","fs.writeFileSync"]]},
+{"file":"tests/fixtures/udp/src/app.mts","sinks":[[5,"net","dgram.createSocket"],[14,"net","dgram.createSocket"]]},
+{"file":"tests/fixtures/udp/test/check.mts","sinks":[]},
+{"file":"tests/hook/hook.test.mjs","sinks":[[16,"fs.write","fs.mkdtempSync"],[37,"fs.write","fs.writeFileSync"],[38,"fs.write","fs.appendFileSync"],[39,"fs.write","fs/promises.writeFile"],[40,"fs.write","fs.mkdirSync"],[41,"fs.write","fs.renameSync"],[42,"fs.write","fs.copyFileSync"],[43,"fs.write","fs.symlinkSync"],[44,"fs.write","fs.chmodSync"],[45,"fs.write","fs.utimesSync"],[48,"fs.write","fs.openSync"],[49,"fs.write","fs.openSync"],[51,"fs.write","fs.fchmodSync"],[53,"fs.write","fs.createWriteStream"],[54,"fs.write","fs.rmSync"],[81,"net","net.connect"],[82,"net","net.connect"],[83,"net","net.connect"],[84,"net","net.createConnection"],[85,"net","tls.connect"],[92,"net","fetch"],[111,"net","dgram.createSocket"],[115,"net","dgram.createSocket"],[130,"exec","child_process.spawnSync"],[132,"exec","child_process.execSync"],[133,"exec","child_process.execFileSync"],[134,"exec","child_process.exec"],[147,"exec","child_process.execFileSync"],[155,"worker","worker_threads.Worker"],[157,"addon","process.dlopen"],[163,"fs.write","fs.writeFileSync"],[175,"net","fetch"],[176,"net","fetch"],[177,"fs.write","fs.writeFileSync"],[178,"fs.write","fs.rmSync"],[179,"worker","worker_threads.Worker"],[180,"net","net.connect"],[181,"exec","child_process.spawnSync"]]}
+]

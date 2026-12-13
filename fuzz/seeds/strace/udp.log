@@ -1,0 +1,125 @@
+730   execve("/usr/bin/bwrap", ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--bind", "/o/hook", "/o/hook", "--bind", "/o/coverage", "/o/coverage", "--bind", "/tmp/pawtrail-tmp-GgbuhC", "/tmp/pawtrail-tmp-GgbuhC", "--unshare-net", "--unshare-pid", "--die-with-parent", "--chdir", "/r/tests/fixtures/udp", "--unsetenv", "NODE_TEST_CONTEXT", "--setenv", "NODE_V8_COVERAGE", "/o/coverage", "--setenv", "TMPDIR", "/tmp/pawtrail-tmp-GgbuhC", "--setenv", "PAWTRAIL_LOG_DIR", "/o/hook", "--setenv", "NODE_OPTIONS", "--import=\"/tmp/pawtrail-hook-POhkrE/hook.mjs\"", "--", "node", "--test", "test/check.mts"], 0x7ffca3fc1460 /* 183 vars */) = 0
+730   openat(AT_FDCWD</r>, "/etc/ld.so.cache", O_RDONLY|O_CLOEXEC) = 3</etc/ld.so.cache>
+730   openat(AT_FDCWD</r>, "/lib/x86_64-linux-gnu/libselinux.so.1", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libselinux.so.1>
+730   openat(AT_FDCWD</r>, "/lib/x86_64-linux-gnu/libcap.so.2", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libcap.so.2.66>
+730   openat(AT_FDCWD</r>, "/lib/x86_64-linux-gnu/libc.so.6", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libc.so.6>
+730   openat(AT_FDCWD</r>, "/lib/x86_64-linux-gnu/libpcre2-8.so.0", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libpcre2-8.so.0.11.2>
+730   openat(AT_FDCWD</r>, "/proc/filesystems", O_RDONLY|O_CLOEXEC) = 3</proc/filesystems>
+730   openat(AT_FDCWD</r>, "/proc/sys/kernel/overflowuid", O_RDONLY|O_CLOEXEC) = 3</proc/sys/kernel/overflowuid>
+730   openat(AT_FDCWD</r>, "/proc/sys/kernel/overflowgid", O_RDONLY|O_CLOEXEC) = 3</proc/sys/kernel/overflowgid>
+730   openat(AT_FDCWD</r>, "/proc", O_RDONLY|O_PATH) = 3</proc>
+730   clone(child_stack=NULL, flags=CLONE_NEWNS|CLONE_NEWPID|CLONE_NEWNET|SIGCHLD) = 731
+730   openat(3</proc>, "731/ns", O_RDONLY|O_PATH) = 6</proc/731/ns>
+730   openat(3</proc>, "self/fd", O_RDONLY|O_NOCTTY|O_NONBLOCK|O_CLOEXEC|O_DIRECTORY) = 5</proc/730/fd>
+731   sendto(5<socket:[580]>, [{nlmsg_len=40, nlmsg_type=0x14 /* NLMSG_??? */, nlmsg_flags=NLM_F_REQUEST|NLM_F_ACK|0x600, nlmsg_seq=0, nlmsg_pid=1 /* 731 in strace's PID NS */}, "\x02\x08\x80\xfe\x01\x00\x00\x00\x08\x00\x02\x00\x7f\x00\x00\x01\x08\x00\x01\x00\x7f\x00\x00\x01"], 40, 0, {sa_family=AF_NETLINK, nl_pid=0, nl_groups=00000000}, 12) = 40
+731   sendto(5<socket:[580]>, [{nlmsg_len=32, nlmsg_type=0x10 /* NLMSG_??? */, nlmsg_flags=NLM_F_REQUEST|NLM_F_ACK, nlmsg_seq=1, nlmsg_pid=1 /* 731 in strace's PID NS */}, "\x00\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00"], 32, 0, {sa_family=AF_NETLINK, nl_pid=0, nl_groups=00000000}, 12) = 32
+731   chdir("/tmp")                     = 0
+731   mkdir("newroot", 0755)            = 0
+731   mkdir("oldroot", 0755)            = 0
+731   chdir("/")                        = 0
+731   openat(AT_FDCWD</>, "/newroot", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot>
+731   openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/731/mountinfo>
+731   creat("/newroot/dev/null", 0444)  = 5</newroot/dev/null>
+731   openat(AT_FDCWD</>, "/newroot/dev/null", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/dev/null>
+731   openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/731/mountinfo>
+731   creat("/newroot/dev/zero", 0444)  = 5</newroot/dev/zero>
+731   openat(AT_FDCWD</>, "/newroot/dev/zero", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/dev/zero>
+731   openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/731/mountinfo>
+731   creat("/newroot/dev/full", 0444)  = 5</newroot/dev/full>
+731   openat(AT_FDCWD</>, "/newroot/dev/full", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/dev/full>
+731   openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/731/mountinfo>
+731   creat("/newroot/dev/random", 0444) = 5</newroot/dev/random>
+731   openat(AT_FDCWD</>, "/newroot/dev/random", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/dev/random>
+731   openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/731/mountinfo>
+731   creat("/newroot/dev/urandom", 0444) = 5</newroot/dev/urandom>
+731   openat(AT_FDCWD</>, "/newroot/dev/urandom", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/dev/urandom>
+731   openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/731/mountinfo>
+731   creat("/newroot/dev/tty", 0444)   = 5</newroot/dev/tty>
+731   openat(AT_FDCWD</>, "/newroot/dev/tty", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/dev/tty>
+731   openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/731/mountinfo>
+731   symlink("/proc/self/fd/0", "/newroot/dev/stdin") = 0
+731   symlink("/proc/self/fd/1", "/newroot/dev/stdout") = 0
+731   symlink("/proc/self/fd/2", "/newroot/dev/stderr") = 0
+731   symlink("/proc/self/fd", "/newroot/dev/fd") = 0
+731   symlink("/proc/kcore", "/newroot/dev/core") = 0
+731   mkdir("/newroot/dev/shm", 0755)   = 0
+731   mkdir("/newroot/dev/pts", 0755)   = 0
+731   symlink("pts/ptmx", "/newroot/dev/ptmx") = 0
+731   openat(AT_FDCWD</>, "/newroot/proc/irq", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/proc/irq>
+731   openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/731/mountinfo>
+731   openat(AT_FDCWD</>, "/newroot/proc/bus", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/proc/bus>
+731   openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/731/mountinfo>
+731   openat(AT_FDCWD</>, "/newroot/o/hook", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/o/hook>
+731   openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/731/mountinfo>
+731   openat(AT_FDCWD</>, "/newroot/o/coverage", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/o/coverage>
+731   openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/731/mountinfo>
+731   openat(AT_FDCWD</>, "/newroot/tmp/pawtrail-tmp-GgbuhC", O_RDONLY|O_CLOEXEC|O_PATH) = 5</newroot/tmp/pawtrail-tmp-GgbuhC>
+731   openat(3</proc>, "self/mountinfo", O_RDONLY|O_CLOEXEC) = 6</proc/731/mountinfo>
+731   openat(AT_FDCWD</>, "/", O_RDONLY|O_DIRECTORY) = 5</>
+731   chdir("/newroot")                 = 0
+731   fchdir(5</>)                      = 0
+731   chdir("/")                        = 0
+731   chdir("/r/tests/fixtures/udp") = 0
+731   clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x7f93dbc684d0) = 2 /* 732 in strace's PID NS */
+731   openat(3</proc>, "self/fd", O_RDONLY|O_NOCTTY|O_NONBLOCK|O_CLOEXEC|O_DIRECTORY) = 5</proc/731/fd>
+732   execve("/nix/var/nix/profiles/default/bin/node", ["node", "--test", "test/check.mts"], 0x5576ae047110 /* 185 vars */) = -1 ENOENT (No such file or directory)
+732   execve("/home/u/.local/bin/node", ["node", "--test", "test/check.mts"], 0x5576ae047110 /* 185 vars */) = -1 ENOENT (No such file or directory)
+732   execve("/home/u/.cargo/bin/node", ["node", "--test", "test/check.mts"], 0x5576ae047110 /* 185 vars */) = -1 ENOENT (No such file or directory)
+732   execve("/usr/local/go/bin/node", ["node", "--test", "test/check.mts"], 0x5576ae047110 /* 185 vars */) = -1 ENOENT (No such file or directory)
+732   execve("/opt/node22/bin/node", ["node", "--test", "test/check.mts"], 0x5576ae047110 /* 185 vars */) = 0
+732   openat(AT_FDCWD</r/tests/fixtures/udp>, "/etc/ld.so.cache", O_RDONLY|O_CLOEXEC) = 3</etc/ld.so.cache>
+732   openat(AT_FDCWD</r/tests/fixtures/udp>, "/lib/x86_64-linux-gnu/libdl.so.2", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libdl.so.2>
+732   openat(AT_FDCWD</r/tests/fixtures/udp>, "/lib/x86_64-linux-gnu/libpthread.so.0", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libpthread.so.0>
+732   openat(AT_FDCWD</r/tests/fixtures/udp>, "/lib/x86_64-linux-gnu/libm.so.6", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libm.so.6>
+732   openat(AT_FDCWD</r/tests/fixtures/udp>, "/lib/x86_64-linux-gnu/libgcc_s.so.1", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>
+732   openat(AT_FDCWD</r/tests/fixtures/udp>, "/lib/x86_64-linux-gnu/libc.so.6", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libc.so.6>
+732   openat(AT_FDCWD</r/tests/fixtures/udp>, "/etc/ssl/openssl.cnf", O_RDONLY) = 3</etc/ssl/openssl.cnf>
+732   openat(AT_FDCWD</r/tests/fixtures/udp>, "/proc/version_signature", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+732   clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x7fe1b8bff990, parent_tid=0x7fe1b8bff990, exit_signal=0, stack=0x7fe1b83ff000, stack_size=0x7ffe40, tls=0x7fe1b8bff6c0} => {parent_tid=[3 /* 733 in strace's PID NS */]}, 88) = 3 /* 733 in strace's PID NS */
+732   clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x7fe1b3fff990, parent_tid=0x7fe1b3fff990, exit_signal=0, stack=0x7fe1b37ff000, stack_size=0x7ffe40, tls=0x7fe1b3fff6c0} => {parent_tid=[4 /* 734 in strace's PID NS */]}, 88) = 4 /* 734 in strace's PID NS */
+732   clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x7fe1b37fe990, parent_tid=0x7fe1b37fe990, exit_signal=0, stack=0x7fe1b2ffe000, stack_size=0x7ffe40, tls=0x7fe1b37fe6c0} => {parent_tid=[5 /* 735 in strace's PID NS */]}, 88) = 5 /* 735 in strace's PID NS */
+732   clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x7fe1b2ffd990, parent_tid=0x7fe1b2ffd990, exit_signal=0, stack=0x7fe1b27fd000, stack_size=0x7ffe40, tls=0x7fe1b2ffd6c0} => {parent_tid=[6 /* 736 in strace's PID NS */]}, 88) = 6 /* 736 in strace's PID NS */
+732   clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x7fe1b27fc990, parent_tid=0x7fe1b27fc990, exit_signal=0, stack=0x7fe1b1ffc000, stack_size=0x7ffe40, tls=0x7fe1b27fc6c0} => {parent_tid=[7 /* 737 in strace's PID NS */]}, 88) = 7 /* 737 in strace's PID NS */
+732   openat(AT_FDCWD</r/tests/fixtures/udp>, "/proc/meminfo", O_RDONLY|O_CLOEXEC) = 20</proc/meminfo>
+732   openat(AT_FDCWD</r/tests/fixtures/udp>, "/proc/self/maps", O_RDONLY|O_CLOEXEC) = 20</proc/2/maps>
+732   openat(AT_FDCWD</r/tests/fixtures/udp>, "/proc/self/maps", O_RDONLY) = 20</proc/2/maps>
+732   openat(AT_FDCWD</r/tests/fixtures/udp>, "/proc/self/maps", O_RDONLY) = 20</proc/2/maps>
+732   openat(AT_FDCWD</r/tests/fixtures/udp>, "/opt/node22/bin/node", O_RDONLY) = 20</opt/node22/bin/node>
+732   openat(AT_FDCWD</r/tests/fixtures/udp>, "/dev/null", O_RDONLY|O_CLOEXEC) = 20</dev/null>
+732   clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x7fe1b8e68b50) = 8 /* 738 in strace's PID NS */
+738   chdir("/r/tests/fixtures/udp") = 0
+738   execve("/opt/node22/bin/node", ["/opt/node22/bin/node", "test/check.mts"], 0x2c277be0 /* 186 vars */) = 0
+738   openat(AT_FDCWD</r/tests/fixtures/udp>, "/etc/ld.so.cache", O_RDONLY|O_CLOEXEC) = 3</etc/ld.so.cache>
+738   openat(AT_FDCWD</r/tests/fixtures/udp>, "/lib/x86_64-linux-gnu/libdl.so.2", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libdl.so.2>
+738   openat(AT_FDCWD</r/tests/fixtures/udp>, "/lib/x86_64-linux-gnu/libpthread.so.0", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libpthread.so.0>
+738   openat(AT_FDCWD</r/tests/fixtures/udp>, "/lib/x86_64-linux-gnu/libm.so.6", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libm.so.6>
+738   openat(AT_FDCWD</r/tests/fixtures/udp>, "/lib/x86_64-linux-gnu/libgcc_s.so.1", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>
+738   openat(AT_FDCWD</r/tests/fixtures/udp>, "/lib/x86_64-linux-gnu/libc.so.6", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libc.so.6>
+738   openat(AT_FDCWD</r/tests/fixtures/udp>, "/etc/ssl/openssl.cnf", O_RDONLY) = 3</etc/ssl/openssl.cnf>
+738   openat(AT_FDCWD</r/tests/fixtures/udp>, "/proc/version_signature", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+738   clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x7f25717ff990, parent_tid=0x7f25717ff990, exit_signal=0, stack=0x7f2570fff000, stack_size=0x7ffe40, tls=0x7f25717ff6c0} => {parent_tid=[9 /* 739 in strace's PID NS */]}, 88) = 9 /* 739 in strace's PID NS */
+738   clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x7f2570ffe990, parent_tid=0x7f2570ffe990, exit_signal=0, stack=0x7f25707fe000, stack_size=0x7ffe40, tls=0x7f2570ffe6c0} => {parent_tid=[10 /* 740 in strace's PID NS */]}, 88) = 10 /* 740 in strace's PID NS */
+738   clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x7f256bfff990, parent_tid=0x7f256bfff990, exit_signal=0, stack=0x7f256b7ff000, stack_size=0x7ffe40, tls=0x7f256bfff6c0} => {parent_tid=[11 /* 741 in strace's PID NS */]}, 88) = 11 /* 741 in strace's PID NS */
+738   clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x7f256b7fe990, parent_tid=0x7f256b7fe990, exit_signal=0, stack=0x7f256affe000, stack_size=0x7ffe40, tls=0x7f256b7fe6c0} => {parent_tid=[12 /* 742 in strace's PID NS */]}, 88) = 12 /* 742 in strace's PID NS */
+738   clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x7f256affd990, parent_tid=0x7f256affd990, exit_signal=0, stack=0x7f256a7fd000, stack_size=0x7ffe40, tls=0x7f256affd6c0} => {parent_tid=[13 /* 743 in strace's PID NS */]}, 88) = 13 /* 743 in strace's PID NS */
+738   openat(AT_FDCWD</r/tests/fixtures/udp>, "/proc/meminfo", O_RDONLY|O_CLOEXEC) = 20</proc/meminfo>
+738   openat(AT_FDCWD</r/tests/fixtures/udp>, "/proc/self/maps", O_RDONLY|O_CLOEXEC) = 20</proc/8/maps>
+738   openat(AT_FDCWD</r/tests/fixtures/udp>, "/proc/self/maps", O_RDONLY) = 20</proc/8/maps>
+738   openat(AT_FDCWD</r/tests/fixtures/udp>, "/proc/self/maps", O_RDONLY) = 20</proc/8/maps>
+738   openat(AT_FDCWD</r/tests/fixtures/udp>, "/opt/node22/bin/node", O_RDONLY) = 20</opt/node22/bin/node>
+738   clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x7f2571a4b990, parent_tid=0x7f2571a4b990, exit_signal=0, stack=0x7f2571a43000, stack_size=0x7e40, tls=0x7f2571a4b6c0} => {parent_tid=[14 /* 744 in strace's PID NS */]}, 88) = 14 /* 744 in strace's PID NS */
+738   openat(AT_FDCWD</r/tests/fixtures/udp>, "/tmp/pawtrail-hook-POhkrE/hook.mjs", O_RDONLY|O_CLOEXEC) = 20</tmp/pawtrail-hook-POhkrE/hook.mjs>
+738   openat(AT_FDCWD</r/tests/fixtures/udp>, "/dev/null", O_RDONLY|O_CLOEXEC) = 20</dev/null>
+738   mkdir("/o/hook", 0777) = -1 EEXIST (File exists)
+738   openat(AT_FDCWD</r/tests/fixtures/udp>, "/o/hook/hook-8-0.jsonl", O_WRONLY|O_CREAT|O_APPEND|O_CLOEXEC, 0666) = 21</o/hook/hook-8-0.jsonl>
+738   openat(AT_FDCWD</r/tests/fixtures/udp>, "/r/tests/fixtures/udp/test/check.mts", O_RDONLY|O_CLOEXEC) = 22</r/tests/fixtures/udp/test/check.mts>
+738   openat(AT_FDCWD</r/tests/fixtures/udp>, "/r/tests/fixtures/udp/src/app.mts", O_RDONLY|O_CLOEXEC) = 22</r/tests/fixtures/udp/src/app.mts>
+738   openat(AT_FDCWD</r/tests/fixtures/udp>, "/etc/resolv.conf", O_RDONLY) = 22</etc/resolv.conf>
+738   openat(AT_FDCWD</r/tests/fixtures/udp>, "/etc/nsswitch.conf", O_RDONLY) = 22</etc/nsswitch.conf>
+738   openat(AT_FDCWD</r/tests/fixtures/udp>, "/etc/netsvc.conf", O_RDONLY) = -1 ENOENT (No such file or directory)
+738   openat(AT_FDCWD</r/tests/fixtures/udp>, "/etc/svc.conf", O_RDONLY) = -1 ENOENT (No such file or directory)
+738   sendmsg(22<socket:[1538]>, {msg_name={sa_family=AF_INET, sin_port=htons(9), sin_addr=inet_addr("127.0.0.1")}, msg_namelen=16, msg_iov=[{iov_base="ping", iov_len=4}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, 0) = 4
+738   sendmsg(22<socket:[1539]>, {msg_name={sa_family=AF_INET, sin_port=htons(9), sin_addr=inet_addr("192.0.2.9")}, msg_namelen=16, msg_iov=[{iov_base="ping", iov_len=4}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, 0) = -1 ENETUNREACH (Network is unreachable)
+738   connect(22<socket:[1540]>, {sa_family=AF_INET, sin_port=htons(9), sin_addr=inet_addr("192.0.2.10")}, 16) = -1 ENETUNREACH (Network is unreachable)
+738   mkdir("/o/coverage", 0777) = -1 EEXIST (File exists)
+738   openat(AT_FDCWD</r/tests/fixtures/udp>, "/o/coverage/coverage-8-1795883723320-0.json", O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, 0600) = 22</o/coverage/coverage-8-1795883723320-0.json>

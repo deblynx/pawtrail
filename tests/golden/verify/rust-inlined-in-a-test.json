@@ -1,0 +1,123 @@
+{
+  "findings": [
+    {
+      "rule": "not-seen",
+      "fail": false,
+      "number": 1,
+      "kind": "net",
+      "targets": [
+        "*"
+      ],
+      "site": "src/a.mts#c",
+      "entry": {
+        "site": "src/a.mts#c",
+        "kind": "net",
+        "via": "undici",
+        "target": "*",
+        "reason": "r"
+      },
+      "pkg": "undici",
+      "tests": [],
+      "count": 1,
+      "detail": "r"
+    },
+    {
+      "rule": "not-seen",
+      "fail": false,
+      "number": 2,
+      "kind": "exec",
+      "targets": [
+        "git"
+      ],
+      "site": "src/a.mts#s",
+      "entry": {
+        "site": "src/a.mts#s",
+        "kind": "exec",
+        "target": "git",
+        "reason": "r"
+      },
+      "tests": [],
+      "count": 1,
+      "detail": "r"
+    },
+    {
+      "rule": "not-seen",
+      "fail": false,
+      "number": 3,
+      "kind": "fs.write",
+      "targets": [
+        "{tmp}/out/**"
+      ],
+      "site": "src/a.mts#w",
+      "entry": {
+        "site": "src/a.mts#w",
+        "kind": "fs.write",
+        "target": "{tmp}/out/**",
+        "reason": "r"
+      },
+      "tests": [],
+      "count": 1,
+      "detail": "r"
+    }
+  ],
+  "captures": [
+    {
+      "source": "strace",
+      "basis": "allow.tests",
+      "kind": "fs.write",
+      "site": "test/t.rs",
+      "at": "test/t.rs:8",
+      "process": "tool",
+      "ok": true,
+      "ops": [
+        "openat"
+      ],
+      "targets": [
+        "{tmp}/t"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "{tmp}/t",
+          "params": "openat(AT_FDCWD</r>, \"/tmp-x/t\", O_WRONLY|O_CREAT, 0666)",
+          "count": 1
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "hookEvents": 0,
+    "straceEvents": 1,
+    "processes": 1,
+    "hookedProcesses": 0,
+    "sinks": 1,
+    "entries": 3,
+    "entriesSeen": 0
+  },
+  "entries": [
+    {
+      "site": "src/a.mts#w",
+      "kind": "fs.write",
+      "target": "{tmp}/out/**",
+      "reason": "r",
+      "count": 0
+    },
+    {
+      "site": "src/a.mts#c",
+      "kind": "net",
+      "via": "undici",
+      "target": "*",
+      "reason": "r",
+      "count": 0
+    },
+    {
+      "site": "src/a.mts#s",
+      "kind": "exec",
+      "target": "git",
+      "reason": "r",
+      "count": 0
+    }
+  ]
+}

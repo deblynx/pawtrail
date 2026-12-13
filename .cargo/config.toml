@@ -1,0 +1,4 @@
+# Frame pointers, so that strace -k can follow every stack of pawtrail's own processes when pawtrail audits itself (its
+# unwinder can give up on code without them, and then an operation cannot be traced back to its source line)
+[build]
+rustflags = ["-C", "force-frame-pointers=yes"]

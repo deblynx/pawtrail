@@ -1,0 +1,351 @@
+{
+  "findings": [
+    {
+      "rule": "new",
+      "fail": true,
+      "number": 1,
+      "kind": "fs.write",
+      "targets": [
+        "/elsewhere"
+      ],
+      "site": "<runtime>",
+      "entry": {
+        "site": "<runtime>",
+        "kind": "fs.write",
+        "target": "/elsewhere"
+      },
+      "tests": [],
+      "count": 1,
+      "calls": [
+        {
+          "target": "/elsewhere",
+          "params": "unlink()",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "rule": "new",
+      "fail": true,
+      "number": 2,
+      "kind": "fs.write",
+      "targets": [
+        "{tmp}/elsewhere"
+      ],
+      "site": "src/a.mts#w",
+      "at": "src/a.mts:10",
+      "signature": "function w()",
+      "entry": {
+        "site": "src/a.mts#w",
+        "kind": "fs.write",
+        "target": "{tmp}/elsewhere"
+      },
+      "tests": [],
+      "count": 1,
+      "calls": [
+        {
+          "target": "{tmp}/elsewhere",
+          "params": "writeFile()",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "rule": "new",
+      "fail": true,
+      "number": 3,
+      "kind": "fs.write",
+      "targets": [
+        "{tmp}/out/a"
+      ],
+      "site": "src/b.mts#b",
+      "at": "src/b.mts:5",
+      "signature": "function b()",
+      "entry": {
+        "site": "src/b.mts#b",
+        "kind": "fs.write",
+        "target": "{tmp}/out/a"
+      },
+      "tests": [],
+      "count": 1,
+      "calls": [
+        {
+          "target": "{tmp}/out/a",
+          "params": "writeFile()",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "rule": "new",
+      "fail": true,
+      "number": 4,
+      "kind": "net",
+      "targets": [
+        "1.2.3.4:443"
+      ],
+      "site": "src/c.mts#go",
+      "at": "src/c.mts:1",
+      "signature": "function go()",
+      "entry": {
+        "site": "src/c.mts#go",
+        "kind": "net",
+        "via": "evil",
+        "target": "1.2.3.4:443"
+      },
+      "pkg": "evil",
+      "tests": [],
+      "count": 1,
+      "calls": [
+        {
+          "target": "1.2.3.4:443",
+          "params": "connect()",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "rule": "test-not-allowed",
+      "fail": true,
+      "kind": "fs.write",
+      "op": "writeFile",
+      "targets": [
+        "{home}/x"
+      ],
+      "site": "test/a.test.mts",
+      "at": "test/a.test.mts:3",
+      "tests": [],
+      "count": 1,
+      "calls": [
+        {
+          "target": "{home}/x",
+          "params": "writeFile()",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "rule": "not-seen",
+      "fail": false,
+      "number": 5,
+      "kind": "exec",
+      "targets": [
+        "git"
+      ],
+      "site": "src/a.mts#s",
+      "entry": {
+        "site": "src/a.mts#s",
+        "kind": "exec",
+        "target": "git",
+        "reason": "r"
+      },
+      "tests": [],
+      "count": 1,
+      "detail": "r"
+    },
+    {
+      "rule": "not-seen",
+      "fail": false,
+      "number": 6,
+      "kind": "fs.write",
+      "targets": [
+        "{tmp}/out/**"
+      ],
+      "site": "src/a.mts#w",
+      "entry": {
+        "site": "src/a.mts#w",
+        "kind": "fs.write",
+        "target": "{tmp}/out/**",
+        "reason": "r"
+      },
+      "tests": [],
+      "count": 1,
+      "detail": "r"
+    }
+  ],
+  "captures": [
+    {
+      "source": "js",
+      "rule": "new",
+      "basis": "",
+      "kind": "fs.write",
+      "site": "<runtime>",
+      "ok": false,
+      "ops": [
+        "unlink"
+      ],
+      "targets": [
+        "/elsewhere"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "/elsewhere",
+          "params": "unlink()",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "source": "js",
+      "rule": "new",
+      "basis": "",
+      "kind": "fs.write",
+      "site": "src/a.mts#w",
+      "at": "src/a.mts:10",
+      "ok": false,
+      "ops": [
+        "writeFile"
+      ],
+      "targets": [
+        "{tmp}/elsewhere"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "{tmp}/elsewhere",
+          "params": "writeFile()",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "source": "js",
+      "rule": "new",
+      "basis": "",
+      "kind": "fs.write",
+      "site": "src/b.mts#b",
+      "at": "src/b.mts:5",
+      "ok": false,
+      "ops": [
+        "writeFile"
+      ],
+      "targets": [
+        "{tmp}/out/a"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "{tmp}/out/a",
+          "params": "writeFile()",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "source": "js",
+      "rule": "new",
+      "basis": "",
+      "kind": "net",
+      "site": "src/c.mts#go",
+      "at": "src/c.mts:1",
+      "pkg": "evil",
+      "ok": false,
+      "ops": [
+        "connect"
+      ],
+      "targets": [
+        "1.2.3.4:443"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "1.2.3.4:443",
+          "params": "connect()",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "source": "js",
+      "rule": "test-not-allowed",
+      "basis": "",
+      "kind": "fs.write",
+      "site": "test/a.test.mts",
+      "at": "test/a.test.mts:3",
+      "ok": false,
+      "ops": [
+        "writeFile"
+      ],
+      "targets": [
+        "{home}/x"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "{home}/x",
+          "params": "writeFile()",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "source": "js",
+      "basis": "pawtrail.snap",
+      "kind": "net",
+      "site": "src/a.mts#c",
+      "at": "src/a.mts:20",
+      "pkg": "undici",
+      "ok": true,
+      "ops": [
+        "connect"
+      ],
+      "targets": [
+        "1.2.3.4:443"
+      ],
+      "tests": [],
+      "count": 1,
+      "confirmed": 0,
+      "calls": [
+        {
+          "target": "1.2.3.4:443",
+          "params": "connect()",
+          "count": 1
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "hookEvents": 6,
+    "straceEvents": 0,
+    "processes": 0,
+    "hookedProcesses": 1,
+    "sinks": 1,
+    "entries": 3,
+    "entriesSeen": 1
+  },
+  "entries": [
+    {
+      "site": "src/a.mts#w",
+      "kind": "fs.write",
+      "target": "{tmp}/out/**",
+      "reason": "r",
+      "count": 0
+    },
+    {
+      "site": "src/a.mts#c",
+      "kind": "net",
+      "via": "undici",
+      "target": "*",
+      "reason": "r",
+      "count": 1
+    },
+    {
+      "site": "src/a.mts#s",
+      "kind": "exec",
+      "target": "git",
+      "reason": "r",
+      "count": 0
+    }
+  ]
+}
