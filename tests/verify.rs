@@ -481,6 +481,17 @@ fn a_dependency_called_back_is_judged_at_the_innermost_frame_outside_the_package
     );
 }
 
+/// A finding of the JS hook (a site, no process) is one row for its site and operation, whatever the target: the targets
+/// are its examples
+#[test]
+fn a_hook_finding_is_one_row_for_its_targets() {
+    let connect = |target: &str| rec(json!({ "kind": "net", "op": "connect", "target": target, "stack": stack(&["t (/r/test/a.test.mts:5:1)"]) }));
+    let v = check(vec![connect("1.2.3.4:443"), connect("5.6.7.8:80")], None);
+    let rows: Vec<(&str, Vec<String>, usize)> =
+        v.findings.iter().filter(|f| f.rule == "test-not-allowed").map(|f| (f.rule, f.targets.clone(), f.count)).collect();
+    assert_eq!(rows, [("test-not-allowed", vec!["1.2.3.4:443".to_string(), "5.6.7.8:80".to_string()], 2)]);
+}
+
 /// What strace alone saw in a process with the JS hook is put to the test that was running when the process started
 #[test]
 fn strace_only_operations_name_the_test_the_process_started_in() {
